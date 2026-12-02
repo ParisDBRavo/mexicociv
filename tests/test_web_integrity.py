@@ -194,13 +194,30 @@ def parse_exports(js_path: Path, cache: dict[Path, set[str]]) -> set[str]:
     # export function / async function / class / const / let / var
     for m in re.finditer(r"\bexport\s+(?:async\s+)?(?:function\*?|class)\s+([A-Za-z_$][\w$]*)", src):
         names.add(m.group(1))
-    for m in re.finditer(r"\bexport\s+(?:const|let|var)\s+([^;=\n]+)", src):
+    for m in re.finditer(r"\bexport\s+(?:const|let|var)\s+([^;\n]+)", src):
         chunk = m.group(1).strip()
         if chunk.startswith("{") or chunk.startswith("["):
-            for idm in re.finditer(r"([A-Za-z_$][\w$]*)", chunk):
+            lhs = chunk.split("=", 1)[0]
+            for idm in re.finditer(r"([A-Za-z_$][\w$]*)", lhs):
                 names.add(idm.group(1))
         else:
-            for part in chunk.split(","):
+            # Handle multiple comma-separated declarations: export const W = 1920, H = 1080
+            depth = 0
+            cur: list[str] = []
+            parts: list[str] = []
+            for ch in chunk:
+                if ch in "([{":
+                    depth += 1
+                elif ch in ")]}":
+                    depth = max(0, depth - 1)
+                if ch == "," and depth == 0:
+                    parts.append("".join(cur))
+                    cur = []
+                else:
+                    cur.append(ch)
+            if cur:
+                parts.append("".join(cur))
+            for part in parts:
                 idm = re.match(r"\s*([A-Za-z_$][\w$]*)", part)
                 if idm:
                     names.add(idm.group(1))
@@ -284,7 +301,7 @@ class WebIntegrityTest(unittest.TestCase):
 
     def test_index_html_and_data_files_match_js_loaders(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        for dom_id in ("topbar", "btn-lang", "lens-btn", "btn-advisors", "btn-pedia", "btn-share", "btn-help", "map", "minimap"):
+        for dom_id in ("topbar", "btn-lang", "btn-lenses", "btn-res", "btn-pedia", "btn-share", "btn-help", "map", "minimap"):
             self.assertIn(f'id="{dom_id}"', html)
         self.assertIn("mexicociv", html.lower())
 
