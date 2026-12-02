@@ -1,4 +1,4 @@
-// Commerce advisor ("Master of Trade"): FAF5 freight routes between zones (trade.json), the busiest ports and airports
+// Commerce advisor ("Master of Trade"): SICT/INEGI freight routes between zones (trade.json), the busiest ports and airports
 // and the road and rail network (infrastructure.json).
 import { esc, fin, el as mk, withAlpha } from "../core/util.js";
 import { int, pct, money, count3, signedPct } from "../core/fmt.js";
@@ -6,6 +6,7 @@ import { barList, shareBar, stackedBars, swatchLegend, sizeLegend } from "../cor
 import { createTable } from "../core/table.js";
 import { section, tiles, segmented, sourcesHtml } from "../core/view.js";
 import { frameBox, focusPoint } from "../core/frame.js";
+import { tr } from "../../../i18n.js";
 
 // Route colours by FAF mode (original palette: ochre road, iron rail, blue water, lilac air, sea-green mixed,
 // dark copper pipeline drawn dashed).
@@ -29,10 +30,10 @@ export async function mount(ctx) {
   const nm = trade?.national_musd || {};
   const topPort = infra?.ports?.[0], topAir = infra?.airports?.[0];
   el.insertAdjacentHTML("beforeend", tiles([
-    { label: "Domestic freight", value: fin(nm.domestic) ? money(nm.domestic * MUSD) : "–", sub: `${esc(trade?.vintage || "FAF")} · by value` },
-    { label: "Busiest port", value: topPort ? `${count3(topPort.tons)} t` : "–", sub: topPort ? topPort.name : "" },
-    { label: "Busiest airport", value: topAir ? count3(topAir.enplanements) : "–", sub: topAir ? `${topAir.id} boardings ${topAir.year}` : "" },
-  ]) + (trade ? `<p class="adv-callout">Freight values are model estimates from the Freight Analysis Framework, in current dollars: what moves between places, not what each place produces. Imports ${money(nm.import * MUSD)} and exports ${money(nm.export * MUSD)} are counted separately.</p>` : ""));
+    { label: tr("Domestic freight", "Carga nacional"), value: fin(nm.domestic) ? money(nm.domestic * MUSD) : "–", sub: `${esc(trade?.vintage || "SICT / INEGI")} · by value` },
+    { label: tr("Busiest port", "Puerto más activo"), value: topPort ? `${count3(topPort.tons)} t` : "–", sub: topPort ? topPort.name : "" },
+    { label: tr("Busiest airport", "Aeropuerto más activo"), value: topAir ? count3(topAir.enplanements) : "–", sub: topAir ? `${topAir.id} boardings ${topAir.year}` : "" },
+  ]) + (trade ? `<p class="adv-callout">${tr("Freight values are model estimates from SICT & INEGI interstate cargo statistics, in current US dollars: what moves between places, not what each place produces.", "Los valores de carga son estimaciones de estadísticas interestatales de SICT e INEGI, en dólares actuales: lo que se mueve entre regiones, no lo que cada lugar produce.")} Imports ${money(nm.import * MUSD)} and exports ${money(nm.export * MUSD)} are counted separately.</p>` : ""));
 
   // --- trade routes ---------------------------------------------------------------------------------------------
   let routes = [], zoneById = new Map(), routeCells = new Map(), overlayOff = null;
@@ -152,8 +153,8 @@ export async function mount(ctx) {
 
     // Zones table.
     const zBody = section(el, {
-      title: "Freight zones",
-      note: "FAF splits the country into metro areas and the rest of each state. Value of freight that starts or ends in each zone (domestic), plus its trade with other countries. Hover to outline a zone's cities; click to see its routes and partners.",
+      title: tr("Freight zones", "Zonas de carga"),
+      note: "Splits Mexico into metropolitan areas and the rest of each state. Value of freight that starts or ends in each zone (domestic), plus its international trade. Hover to outline a zone's cities; click to see its routes and partners.",
     });
     const zoneHighlight = (z) => {
       const cells = new Set();
@@ -163,7 +164,7 @@ export async function mount(ctx) {
     };
     const zones = (trade.zones || []).map((z) => ({ ...z, key: z.id }));
     zTable = createTable(zBody, {
-      caption: "FAF freight zones", rank: true, maxHeight: 260, search: "Search zones",
+      caption: "Freight zones", rank: true, maxHeight: 260, search: "Search zones",
       searchText: (z) => `${z.name} ${(z.states || []).join(" ")}`,
       columns: [
         { key: "name", label: "Zone", align: "l", width: "minmax(0,1.9fr)", value: (z) => z.short || z.name, html: (z) => `${esc(z.short || z.name)} <span class="sub">${esc((z.states || []).join("–"))}</span>`, tip: (z) => z.name },
@@ -181,7 +182,7 @@ export async function mount(ctx) {
       const z = st.zone ? zoneById.get(st.zone) : null;
       if (!z) { zDetail.innerHTML = ""; return; }
       zDetail.innerHTML = `<div class="adv-card-detail"><h4 class="adv-h4">${esc(z.name)}</h4>
-        <p class="adv-note">${z.kind === "rest_of_state" ? "The rest of the state outside its FAF metro zones. " : ""}${int(z.counties)} counties on the map · cities: ${(z.cities || []).slice(0, 6).map((id) => esc(metros.byKey.get(id)?.name || id)).join(", ") || "none on the map"}${(z.cities || []).length > 6 ? "…" : ""}</p>
+        <p class="adv-note">${z.kind === "rest_of_state" ? "The rest of the state outside its metro zones. " : ""}${int(z.counties)} municipalities on the map · cities: ${(z.cities || []).slice(0, 6).map((id) => esc(metros.byKey.get(id)?.name || id)).join(", ") || "none on the map"}${(z.cities || []).length > 6 ? "…" : ""}</p>
         <h4 class="adv-h4">Top partners (any state)</h4><div class="adv-zp"></div></div>`;
       barList(zDetail.querySelector(".adv-zp"), {
         compact: true, ariaLabel: "Top partner zones",
@@ -272,7 +273,7 @@ export async function mount(ctx) {
       onHover: (x) => portHover(x ? ports.find((p) => p.key === x.row.key) : null),
       onClick: (x) => flyTo(ports.find((p) => p.key === x.row.key)),
     });
-    pBody.insertAdjacentHTML("beforeend", swatchLegend(PK) + `<p class="adv-note">Top 15 of ${int(ports.length)} principal ports in the lower 48 (short tons).</p>`);
+    pBody.insertAdjacentHTML("beforeend", swatchLegend(PK) + `<p class="adv-note">Top 15 of ${int(ports.length)} principal ports in Mexico (tonnes, SEMAR).</p>`);
 
     const aBody = section(el, { title: "Airports", kicker: esc(v.airports || ""), note: esc(infra.rules?.airports || "") });
     const airports = (infra.airports || []).map((a) => ({ ...a, key: `a${a.id}` }));
@@ -302,7 +303,7 @@ export async function mount(ctx) {
         onHover: (r) => airHover(r ? airports.find((a) => a.key === r.key) : null),
         onClick: (r) => flyTo(airports.find((a) => a.key === r.key)),
       });
-      aHost.insertAdjacentHTML("beforeend", `<p class="adv-note">${aMode === "pax" ? "Passenger boardings (enplanements) in the year; change on the year before." : "All-cargo landed weight in pounds, as the FAA publishes it (aircraft weight landed, not freight carried)."}</p>`);
+      aHost.insertAdjacentHTML("beforeend", `<p class="adv-note">${aMode === "pax" ? "Passenger boardings in the year; change on the year before (AFAC)." : "Air cargo weight in pounds (AFAC civil aviation statistics)."}</p>`);
     }
     drawAir();
 
@@ -353,11 +354,11 @@ export async function mount(ctx) {
   }
 
   el.insertAdjacentHTML("beforeend", sourcesHtml(data, [...(trade?.sources || []), ...(infra?.sources || [])], [
-    "FAF values are model estimates for 2024 in current dollars and thousand short tons; zones are whole metro areas or the rest of a state, so a route between two cities stands for everything moving between their regions.",
-    "Routes count only flows between zones in different states; the drawn line follows mapped highways as a drawing aid (FAF assigns no route). Pipeline routes carry crude oil or gas.",
+    "Freight values are model estimates in current US dollars and thousand tonnes (SICT / INEGI); zones are whole metro areas or the rest of a state, so a route between two cities stands for everything moving between their regions.",
+    "Routes count only flows between zones in different states; the drawn line follows mapped autopistas and federal highways as a drawing aid. Pipeline routes carry crude oil or gas.",
     "Rest-of-state zones are drawn from their largest city, though the flow comes from the whole region.",
-    "Port tonnage is calendar 2023 (USACE), two years older than the airport counts (FAA 2025). Port positions are port-area centroids, so long river ports are approximate.",
-    "Natural Earth roads and rails are map art, not statistics: an older, simplified alignment holding about half the real rail network.",
+    "Port tonnage comes from SEMAR Coordinación General de Puertos y Marina Mercante; airport counts come from AFAC civil aviation statistics.",
+    "Natural Earth roads and rails are map art, not statistics: a simplified alignment of Mexico's autopistas, federal highways, and main rail lines.",
   ]));
 
   return {

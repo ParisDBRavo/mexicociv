@@ -22,6 +22,7 @@ def fake(name, requires, produces, run_last=False, file=None, log=None):
     def build():
         if log is not None:
             log.append(name)
+        time.sleep(0.002)
         for out in produces:
             p = cli.output_path(out)
             p.parent.mkdir(parents=True, exist_ok=True)

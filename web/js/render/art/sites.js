@@ -468,6 +468,7 @@ export function drawProtected(ctx, sets, vp, o) {
 
 export const WONDER_KINDS = {
   natural: { name: "Natural wonder", ring: "#8fd07a", base: "#3f6a34", icon: "w-park" },
+  monument: { name: "Archaeological wonder", ring: "#e8a85c", base: "#6e4422", icon: "w-landmark" },
   university: { name: "Great university", ring: "#8fb8ec", base: "#2c4a78", icon: "w-university" },
   landmark: { name: "Landmark", ring: "#ecc46a", base: "#6a4a1c", icon: "w-landmark" },
 };
@@ -478,17 +479,23 @@ export const WONDER_KINDS = {
  */
 export const WONDER_MOTIFS = {
   natural: ["peak", "canyon", "forest", "desert", "geyser", "coast", "bridge", "dam", "arch", "obelisk"],
+  monument: ["pyramid", "mound", "carved"],
   university: ["hall", "redhall", "spire"],
-  landmark: ["statue", "mission", "gantry", "mound", "adobe", "ballpark", "brickhall", "rotunda", "carved", "quarter", "flight", "spike", "dam", "obelisk", "arch", "memorial"],
+  landmark: ["pyramid", "statue", "mission", "gantry", "mound", "adobe", "ballpark", "brickhall", "rotunda", "carved", "quarter", "flight", "spike", "dam", "obelisk", "arch", "memorial"],
 };
 export const MOTIF_LABELS = {
   peak: "Snow peak", canyon: "Canyon", forest: "Forest", desert: "Desert", geyser: "Hot springs & geysers", coast: "Coast & lighthouse",
   bridge: "Bridge", dam: "Dam", arch: "Steel arch", obelisk: "Obelisk", hall: "Domed hall", redhall: "Domed hall (red)",
   spire: "Bell tower", statue: "Statue", mission: "Mission", gantry: "Launch tower", mound: "Earth mound", adobe: "Pueblo",
   ballpark: "Ballpark", brickhall: "Brick hall", rotunda: "Rotunda", carved: "Carved mountain", quarter: "Old quarter",
-  flight: "First flight", spike: "Golden spike", memorial: "Memorial arch",
+  flight: "First flight", spike: "Golden spike", memorial: "Memorial arch", pyramid: "Stepped Mesoamerican pyramid",
 };
-const FALLBACK = { natural: ["peak", "forest", "canyon"], university: ["hall", "redhall", "spire"], landmark: ["obelisk", "memorial", "rotunda"] };
+const FALLBACK = {
+  natural: ["peak", "forest", "canyon"],
+  monument: ["pyramid", "pyramid", "mound"],
+  university: ["hall", "redhall", "spire"],
+  landmark: ["obelisk", "memorial", "rotunda"],
+};
 
 /**
  * A wonder tile: a raised round plinth with a gold rim (the wonder "seal"), and the wonder itself on top, drawn from
@@ -1251,6 +1258,48 @@ function paintSpike(g, upx) {
   g.fillRect(0.32, -0.96, 0.03, 0.9);
 }
 
+function paintPyramid(g, upx) {
+  // Mesoamerican 4-tiered stepped stone pyramid (Chichén Itzá / Teotihuacán) with central balustrade stairway & summit temple
+  const tiers = [
+    [-0.86, 0.34, 1.72, 0.24],
+    [-0.68, 0.10, 1.36, 0.24],
+    [-0.50, -0.14, 1.00, 0.24],
+    [-0.34, -0.38, 0.68, 0.24],
+  ];
+  for (const [x, y, w, h] of tiers) {
+    poly(g, [x, y, x + w, y, x + w - 0.06, y - h, x + 0.06, y - h]);
+    fillInk(g, upx, "#c9b38c", 1.0);
+    // right-flank shadow
+    g.fillStyle = "rgba(38,24,10,.22)";
+    g.beginPath();
+    g.moveTo(x + w * 0.56, y); g.lineTo(x + w, y); g.lineTo(x + w - 0.06, y - h); g.lineTo(x + w * 0.54, y - h);
+    g.closePath();
+    g.fill();
+  }
+  // Summit sanctuary temple + roof comb
+  g.beginPath(); g.rect(-0.22, -0.84, 0.44, 0.24);
+  fillInk(g, upx, "#dfd0ae", 1.0);
+  g.beginPath(); g.rect(-0.25, -0.92, 0.50, 0.09);
+  fillInk(g, upx, "#b59b72", 0.9);
+  // Dark temple doorway
+  g.fillStyle = "#261a10";
+  g.fillRect(-0.07, -0.76, 0.14, 0.16);
+  // Central staircase + serpent balustrades
+  poly(g, [-0.18, 0.36, 0.18, 0.36, 0.11, -0.60, -0.11, -0.60]);
+  fillInk(g, upx, "#e8dcc0", 0.95);
+  g.strokeStyle = "rgba(80,58,32,.65)";
+  g.lineWidth = Math.max(0.8 / upx, 0.03);
+  g.beginPath();
+  for (let sy = -0.52; sy <= 0.30; sy += 0.12) {
+    const hw = 0.10 + ((sy + 0.60) / 0.96) * 0.06;
+    g.moveTo(-hw, sy); g.lineTo(hw, sy);
+  }
+  g.stroke();
+  // Flanking greenery
+  pine(g, upx, -0.78, 0.42, 0.34, "#356839");
+  pine(g, upx, 0.78, 0.42, 0.34, "#2d5a32");
+}
+
 const MOTIF_PAINT = {
   peak: paintPeak,
   canyon: paintCanyon, forest: paintForest, desert: paintDesert, geyser: paintGeyser, coast: paintCoast, bridge: paintBridge,
@@ -1263,8 +1312,85 @@ const MOTIF_PAINT = {
   spire: (g, upx) => paintUniversity(g, upx, 2),
   statue: paintStatue, mission: paintMission, gantry: paintGantry, mound: paintMound, adobe: paintAdobe,
   ballpark: paintBallpark, brickhall: paintBrickHall, carved: paintCarved, quarter: paintQuarter, flight: paintFlight,
-  spike: paintSpike,
+  spike: paintSpike, pyramid: paintPyramid,
 };
+
+// --- Pueblos Mágicos ------------------------------------------------------------------------------------------------
+
+const PUEBLO_WALLS = ["#e49a5c", "#d96b52", "#e8c266"];
+const PUEBLO_DOMES = ["#2a6fb0", "#c98b2c", "#2d8a6e"];
+
+/**
+ * Pueblo Mágico map glyph: a warm colonial plaza church with a Talavera-tiled dome, bell tower and festive
+ * multicolor SECTUR emblem star for pioneer 2001 towns.
+ */
+export function drawPueblo(ctx, x, y, size, { pioneer = false, variant = 0 } = {}) {
+  const v = ((variant % 3) + 3) % 3;
+  const p = pioneer ? 1 : 0;
+  stamp(ctx, `site:pueblo:${v}:${p}`, x, y, size, { x0: -1.15, y0: -1.35, x1: 1.15, y1: 1.05 }, (g, upx) => paintPueblo(g, upx, v, !!p));
+}
+
+function paintPueblo(g, upx, v, pioneer) {
+  groundShadow(g, 0.58, 0.92, 0.24, 0.30);
+  // Warm cobblestone / terracotta medallion pad with magenta-gold rim
+  g.beginPath();
+  g.ellipse(0, 0.38, 0.92, 0.32, 0, 0, TAU);
+  g.fillStyle = "rgba(110,52,36,.78)";
+  g.fill();
+  g.lineWidth = Math.max(1.4 / upx, pioneer ? 0.08 : 0.055);
+  g.strokeStyle = pioneer ? "#f5c85c" : "#e06d94";
+  g.stroke();
+
+  // Talavera dome on the right
+  g.beginPath();
+  g.arc(0.24, -0.18, 0.38, Math.PI, 0);
+  g.closePath();
+  fillInk(g, upx, PUEBLO_DOMES[v], 1.0);
+  // Gold rib highlight on dome
+  g.strokeStyle = "#f4d57c";
+  g.lineWidth = Math.max(0.9 / upx, 0.04);
+  g.beginPath();
+  g.moveTo(0.24, -0.56); g.quadraticCurveTo(0.10, -0.36, 0.08, -0.18);
+  g.moveTo(0.24, -0.56); g.quadraticCurveTo(0.38, -0.36, 0.40, -0.18);
+  g.stroke();
+
+  // Main warm colonial nave facade
+  g.beginPath();
+  g.rect(-0.66, -0.20, 1.32, 0.56);
+  fillInk(g, upx, PUEBLO_WALLS[v], 1.0);
+  // Terracotta cornice
+  g.fillStyle = "#8c3224";
+  g.fillRect(-0.70, -0.25, 1.40, 0.07);
+
+  // Bell tower (campanario) on the left
+  g.beginPath();
+  g.rect(-0.62, -0.78, 0.38, 0.58);
+  fillInk(g, upx, "#f0dfc0", 1.0);
+  poly(g, [-0.66, -0.78, -0.43, -1.06, -0.20, -0.78]);
+  fillInk(g, upx, "#b83b2a", 0.95);
+  // Bell arch
+  g.fillStyle = "#2b1c12";
+  g.fillRect(-0.49, -0.66, 0.12, 0.18);
+  g.fillStyle = "#e8be52";
+  g.beginPath(); g.arc(-0.43, -0.56, 0.045, 0, TAU); g.fill();
+
+  // Arched portal doorway
+  g.fillStyle = "#3b2214";
+  g.beginPath();
+  g.moveTo(-0.10, 0.36); g.lineTo(-0.10, 0.06);
+  g.arc(0.06, 0.06, 0.16, Math.PI, 0);
+  g.lineTo(0.22, 0.36); g.closePath();
+  g.fill();
+
+  if (pioneer) {
+    // Festive gold 5-point star for 2001 pioneer Pueblos Mágicos
+    g.beginPath();
+    star(g, 0.68, -0.88, 0.18, 5, 0.45);
+    g.fillStyle = "#f7d469";
+    g.fill();
+    ink(g, upx, 0.75, "rgba(60,30,10,.9)");
+  }
+}
 
 // --- plaques --------------------------------------------------------------------------------------------------------
 
@@ -1287,7 +1413,7 @@ export function drawPlaque(ctx, text, x, y, { kind = "landmark", sub = "", scale
   const w = Math.max(tw, sw) + 14 * scale, h = (sub ? 27 : 16) * scale;
   const x0 = x - w / 2, y0 = y;
   if (measureOnly) return [x0, y0, x0 + w, y0 + h];
-  const rim = kind === "fort" ? "#c98a6a" : WONDER_KINDS[kind]?.ring || "#c9a45c";
+  const rim = kind === "fort" ? "#c98a6a" : kind === "pueblo" ? "#e47ba2" : WONDER_KINDS[kind]?.ring || "#c9a45c";
   const r = 4 * scale;
   ctx.beginPath();
   ctx.moveTo(x0 + r, y0); ctx.lineTo(x0 + w - r, y0); ctx.quadraticCurveTo(x0 + w, y0, x0 + w, y0 + r);

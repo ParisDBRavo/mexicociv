@@ -1,6 +1,7 @@
 data/raw/
 data/interim/
 .venv/
+.tools/
 __pycache__/
 *.pyc
 *.part
@@ -9,3 +10,4 @@ __pycache__/
 out/
 dist/
 usaciv.zip
+mexicociv.zip

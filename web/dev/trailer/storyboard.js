@@ -3,10 +3,10 @@
 //
 // To re-render with the site's name, edit CONFIG and press Render again.
 export const CONFIG = {
-  title: "The United States",
+  title: "México",
   subtitle: "as a strategy game — built from real public data",
-  url: "karpathy.ai/usaciv", // shown big on the end card ("" shows the cta line instead)
-  cta: "Open source · link below", // shown on the end card instead while url is empty ("" hides the line)
+  url: "mexicociv", // shown big on the end card ("" shows the cta line instead)
+  cta: "Open source · EN | ES bilingual", // shown on the end card instead while url is empty ("" hides the line)
 };
 
 import {
@@ -37,7 +37,7 @@ function oneIn(share) {
 const stripParen = (s) => String(s || "").replace(/\s*\(.*?\)\s*/g, " ").replace(/\s+/g, " ").trim();
 // Short on-screen names for a few sources (the full titles are in sources.json and the app's Almanac); the year,
 // when the title has one, is read from the title.
-const SHORT = { etopo: "NOAA ETOPO1", nlcd: "USGS NLCD", acs_5yr: "Census ACS 5-year", acs_1yr: "Census ACS 1-year" };
+const SHORT = { etopo: "NOAA ETOPO1", inegi_usv: "INEGI USV Serie VII", inegi_censo: "INEGI Censo 2020", conagua_water: "CONAGUA Cuencas" };
 function srcLabel(s) {
   if (!s) return "";
   if (!SHORT[s.id]) return stripParen(s.title);
@@ -116,12 +116,12 @@ export function buildStoryboard(stage, cfg = CONFIG) {
     },
   });
 
-  // 2. Terrain: down the Rockies to the Colorado Plateau (a slow drift and push, ~150-200 px/s). ------------------
-  const etopo = src.get("etopo"), nlcd = src.get("nlcd");
+  // 2. Terrain: Sierra Madre & Altiplano Mexicano. -----------------------------------------------------------------
+  const etopo = src.get("etopo"), nlcd = src.get("inegi_usv");
   const ROCK_T = T_NY - T_ROCK;
   shot({
     id: "rockies", t0: T_ROCK, trans: "dip", t1: T_NY,
-    render: (t) => [{ view: camAt({ x: 1700, y: 1420, rpx: 30 }, { x: 1520, y: 1560, rpx: 37 }, glide(t / (ROCK_T + 0.2))) }],
+    render: (t) => [{ view: camAt({ x: land.cx - 240, y: land.cy - 80, rpx: 30 }, { x: land.cx - 100, y: land.cy + 60, rpx: 37 }, glide(t / (ROCK_T + 0.2))) }],
     overlay(ctx, t) {
       caption(ctx, W, H, {
         kicker: "Terrain",
@@ -132,13 +132,12 @@ export function buildStoryboard(stage, cfg = CONFIG) {
     },
   });
 
-  // 3. Cities: up the Northeast corridor into New York, which ends on the right third, vertically centred. ----------
-  const ny = F.city("New York");
+  // 3. Cities: into Ciudad de México, which ends on the right third, vertically centred. ---------------------------
+  const ny = F.city("Ciudad de México") || data.cities[0];
   const NY_T = T_LENS - T_NY;
   const nyEnd = { x: ny.x - 60, y: ny.y + 10, rpx: 62 };
-  // a slow westward drift (km/s) under the whole New York move, so the camera never parks before the pull-out
   const NY_DRIFT = -24;
-  const nyCam = (t) => { const c = camAt({ x: 4080, y: 1300, rpx: 28 }, nyEnd, smooth(t / NY_T)); return { ...c, x: c.x + NY_DRIFT * (t - NY_T) }; };
+  const nyCam = (t) => { const c = camAt({ x: ny.x + 120, y: ny.y + 140, rpx: 28 }, nyEnd, smooth(t / NY_T)); return { ...c, x: c.x + NY_DRIFT * (t - NY_T) }; };
   shot({
     id: "cities", t0: T_NY, trans: "punch", t1: T_LENS,
     render: (t) => [{ view: nyCam(t) }],
@@ -150,14 +149,13 @@ export function buildStoryboard(stage, cfg = CONFIG) {
         kicker: "Cities",
         title: ny.name,
         sub: `${money(ny.gdp)} GDP · ${people(ny.population)} people`,
-        source: `Metro GDP: BEA ${ny.gdp_year} · population: Census ${data.nation.vintage}`,
+        source: `Metro GDP: INEGI ${ny.gdp_year} · population: ${data.nation.vintage}`,
       }, a, clamp01((t - 1.3) / 0.6));
     },
   });
 
-  // 4. Lenses: pull out of New York to the whole map as the income lens washes in, then two more lenses while the
-  // camera drifts west to east. ------------------------------------------------------------------------------------
-  const LENSES = ["income", "bachelors", "density"].map((id) => stage.lensById.get(id)).filter(Boolean);
+  // 4. Lenses: pull out of Ciudad de México to the whole map as lenses wash in. ------------------------------------
+  const LENSES = ["indigenous", "water_stress", "income"].map((id) => stage.lensById.get(id)).filter(Boolean);
   const nLens = data.lenses.lenses.length;
   const lensFmt = stage.formatLensTick;
   const legendOf = (l) => ({ name: l.name, unit: l.unit, icon: l.icon, ramp: l.ramp, lo: lensFmt(l, 0, 0), hi: lensFmt(l, 1, 4) });
@@ -204,21 +202,21 @@ export function buildStoryboard(stage, cfg = CONFIG) {
       caption(ctx, W, H, {
         kicker: "Lenses",
         title: `${nLens} lenses`,
-        sub: "Colour the map by income, degrees, broadband, faith…",
+        sub: "Colour the map by indigenous languages, water stress, income…",
         source: `${cur.name}: ${s ? srcLabel(s) : cur.source}`,
       }, whole, clamp01((t - 0.55) / 0.6));
     },
   });
 
-  // 5. Tile improvements: dive from the whole map into Puget Sound, then the layers come in one by one. -----------
-  const sea = F.city("Seattle");
+  // 5. Tile improvements: dive from the whole map into Guadalajara, then the layers come in one by one. ------------
+  const sea = F.city("Guadalajara") || data.cities[2];
   const infra = data.infrastructure, mil = data.military, won = data.wonders;
   const IMP_T = T_CITY - T_IMP, ZI = 1.0;
   const STAGES = [
-    { at: 1.05, on: { roads: true, rail: true }, chip: { icon: "t-road", label: "Interstates & railroads", sub: stripParen(infra.vintage.roads) } },
-    { at: 1.75, on: { hubs: true }, chip: { icon: "d-harbor", label: `U.S.: ${infra.ports.length} ports · ${infra.airports.length} airports`, sub: "Ranked by USACE tonnage and FAA boardings" } },
+    { at: 1.05, on: { roads: true, rail: true }, chip: { icon: "t-road", label: "Autopistas & railroads", sub: stripParen(infra.vintage.roads) } },
+    { at: 1.75, on: { hubs: true }, chip: { icon: "d-harbor", label: `Mexico: ${infra.ports.length} ports · ${infra.airports.length} airports`, sub: "Ranked by SEMAR tonnage and AFAC boardings" } },
     { at: 2.45, on: { military: true }, chip: { icon: "m-army", label: `${int(mil.installations.length)} military sites nationwide`, sub: stripParen(mil.vintage.installations) } },
-    { at: 3.15, on: { wonders: true }, chip: { icon: "w-landmark", label: `${won.wonders.length} wonders nationwide`, sub: "Top parks by visits, R&D universities, landmarks" } },
+    { at: 3.15, on: { wonders: true, pueblos: true }, chip: { icon: "w-landmark", label: `${won.wonders.length} wonders & 177 Pueblos Mágicos`, sub: "CONANP parks, INAH pyramids, ANUIES universities" } },
   ];
   const layersAt = (n) => Object.assign({}, ...STAGES.slice(0, n).map((s) => s.on));
   const pugA = { x: sea.x - 55, y: sea.y + 5, rpx: 62 };
@@ -257,8 +255,8 @@ export function buildStoryboard(stage, cfg = CONFIG) {
     },
   });
 
-  // 6. A city screen: fly down the coast to San Jose and open its City View. ------------------------------------
-  const sj = F.city("San Jose");
+  // 6. A city screen: fly to Monterrey and open its City View. ----------------------------------------------------
+  const sj = F.city("Monterrey") || data.cities[1];
   const cv = stage.cityView(sj.id);
   const bb = cv.model.bbox;
   const cit = data.citizens.cities[sj.id];
@@ -274,7 +272,7 @@ export function buildStoryboard(stage, cfg = CONFIG) {
   const lqLine = (d) => {
     if (d.lq == null) return d.subName || "";
     const lead = d.subName ? ` · led by ${d.subName.charAt(0).toLowerCase()}${d.subName.slice(1)}` : "";
-    return `${d.lower_bound ? "≥" : ""}${d.lq.toFixed(1)}× the U.S. share of jobs${lead}`;
+    return `${d.lower_bound ? "≥" : ""}${d.lq.toFixed(1)}× Mexico's share of jobs${lead}`;
   };
   const panel = {
     name: sj.name,
@@ -284,10 +282,10 @@ export function buildStoryboard(stage, cfg = CONFIG) {
     highlight: spec ? `Glowing: ${specLabel.toLowerCase()}` : "",
     rows: [
       { label: sj.name, figs: figs(cit.workforce.figures), hi: spec?.key, ratio: spec ? `${oneIn(spec.share)} workers` : "" },
-      { label: "United States", figs: figs(natW.figures), hi: spec?.key, ratio: spec ? `${oneIn(spec.national)} workers` : "" },
+      { label: "Mexico", figs: figs(natW.figures), hi: spec?.key, ratio: spec ? `${oneIn(spec.national)} workers` : "" },
     ],
     districts: dists.map((d) => ({ icon: d.icon, name: d.name, line: lqLine(d) })),
-    source: `Census ${data.citizens.vintage} · BEA GDP · ${data.districts.vintage}`,
+    source: `${data.citizens.vintage} · INEGI GDP · ${data.districts.vintage}`,
   };
   const CITY_T = T_TRADE - T_CITY, FLY = 1.7, CITY_IN = 0.6;
   // frame: the metro in the left part of the frame (the panel covers the right 45%)
@@ -359,7 +357,7 @@ export function buildStoryboard(stage, cfg = CONFIG) {
         kicker: "Trade routes",
         title: `${trade.routes.length} largest interstate freight flows`,
         sub: `#1: ${za?.short} ↔ ${zb?.short} (${int(top.dist_km)} km), ${money(top.value_musd * 1e6)} a year`,
-        source: `Between states${minKm ? `, ${minKm} km+ apart` : ""} · Freight Analysis Framework ${trade.vintage}`,
+        source: `Between states${minKm ? `, ${minKm} km+ apart` : ""} · ${trade.vintage}`,
       }, win(t, 0.45, TRADE_T - 0.05, 0.45, 0.3), clamp01((t - 0.45) / 0.6));
     },
   });

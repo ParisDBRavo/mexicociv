@@ -1,235 +1,105 @@
-# usaciv: the United States as a strategy game, built from real data
+# mexicociv: Mexico as a strategy game, built from real public data
 
-**Live: [karpathy.ai/usaciv](https://karpathy.ai/usaciv)** · Source code:
-[usaciv-source.zip](https://karpathy.ai/usaciv/usaciv-source.zip) (also linked from the in-app help, `?`)
+Forked from Andrej Karpathy's **[usaciv](https://karpathy.ai/usaciv/)** ([usaciv.net](https://usaciv.net/)) and adapted
+end-to-end for **México** — all 32 federal entities, 2,453 mapped municipalities, and 343 Sistema Urbano Nacional (SUN)
+metropolitan and urban areas — with a live **EN | ES** bilingual toggle, **USD (`$`)** international currency, and custom
+Mexican layers including **177 Pueblos Mágicos**, **Indigenous Languages**, and **CONAGUA Water Stress**.
 
-![The lower 48 drawn as a 4X strategy map: painted hex terrain, rivers, state names and bronze city banners](docs/images/hero.jpg)
+![MexicoCiv preview](web/og-image.png)
 
-A visualizer (not a game) that draws the **real** United States like a turn-based strategy map. Hex terrain comes
-from elevation and land-cover data. Cities have yield banners built from GDP and job counts. Resources are real
-power plants, mines and shale plays. Roads, railroads, ports, forts and wonders sit on the tiles. There are lenses,
-a City View with citizens and districts, and a council of Advisors for slicing the data. Every number traces back
-to a public source in the in-app **Almanac**.
+A data atlas and visualizer (not a game) that renders **real** Mexico like a turn-based 4X strategy map:
 
-It is a static site: plain ES modules and Canvas 2D, with no framework, no npm and no build step. The data is built
-by a small Python pipeline that uses only the standard library, from public downloads that need no API keys.
+- **16 km hex terrain** built from NOAA ETOPO1 relief, INEGI Marco Geoestadístico state/municipal borders, INEGI Uso del
+  Suelo y Vegetación (USV Serie VII) land cover, and Natural Earth rivers & coastlines — featuring painted Sierra Madre
+  ranges, Altiplano Mexicano mesas, Bolsón de Mapimí desert basins, tropical selvas, and irrigated valleys.
+- **5 Yields in USD & workers**: Food, Production, Gold (`$1.83T` current USD GDP from INEGI PIBEF / World Bank),
+  Science, and Culture across every state and metro.
+- **Live Bilingual Toggle (`EN | ES`)**: Switch instantaneously between English and Español (`#lang=es`) across top-bar
+  yields, map lenses, legends, hover tooltips, panels, City View, Advisors, Wonders, Pueblos Mágicos, and the Almanac.
+- **177 Pueblos Mágicos (`pueblos.json`)**: Every official SECTUR Pueblo Mágico placed on the hex map with custom
+  hand-painted viceregal dome & bell-tower sprites, zoomed-in plaques, Map-menu toggle, and bilingual descriptions.
+- **25 Data Lenses (`lenses.json`)**: Including custom Mexican lenses for **Indigenous speakers** (`%` age 3+, INEGI
+  Censo), **Indigenous language** (categorical 13 families across 72 INEGI languages — Náhuatl, Maya, Tseltal, Zapoteco,
+  Mixteco, Tsotsil, Otomí, Totonaco, Purépecha, Rarámuri…), **Water stress** (CONAGUA hydrological basin pressure across
+  757 basins), **No piped water** (`VPH_AGUAFV`), **Remittances** (Banxico), **Poverty & Extreme poverty** (CONEVAL), and
+  **Gini inequality**, with 100.00% municipal-to-hex population conservation.
+- **54 Wonders (`wonders.json`)**: 14 CONANP National Parks & Biosphere Reserves (with protected-land hex footprints),
+  15 INAH pre-Hispanic archaeological zones ranked by 2025 visitors (drawn with custom stepped Mesoamerican pyramid
+  sprites — Chichén Itzá, Teotihuacán, Tulum, Monte Albán, Palenque, Tajín, Uxmal…), 15 ANUIES research universities
+  (UNAM, IPN, Tecnológico de Monterrey, UdeG, UANL, BUAP…), and 10 historic landmarks.
+- **144 Resources (`resources.json`)**: CFE power plants (Laguna Verde nuclear, Chicoasén / Malpaso / Infiernillo /
+  Aguamilpa hydro dams, Cerro Prieto & Los Azufres geothermal, Istmo de Tehuantepec wind, Puerto Peñasco & Villanueva
+  solar, combined-cycle gas & coal), SGM / CAMIMEX silver, gold, copper, iron, lead-zinc & coal mines, Sonora lithium
+  clay deposits, and CNH oil & gas provinces (Sonda de Campeche, Tampico-Misantla, Burgos, Sabinas, Sureste).
+- **Infrastructure, Freight & Defense**: SICT/Natural Earth autopistas, federal highways & main rail lines, 18 SEMAR
+  ports, 34 AFAC airports, 40 interstate freight corridors (`trade.json`), SEDENA/FAM/SEMAR installations & ranges
+  (`military.json`), and CENAPRED disaster declarations (`disasters.json`).
+- **City View & Council of Advisors**: Click any city for person-icon **Citizens**, SCIAN location-quotient **Districts**
+  & badges, and GDP breakdowns; open **Advisors** (`Consejeros`) for 9 linked dashboards plus the full slice-and-dice
+  **Explorer** over states, metros, and 2,453 municipalities.
 
-<table>
-  <tr>
-    <td><img src="docs/images/east-coast.jpg" alt="The Northeast at mid zoom: Interstates and railroads between city tiles, ports, universities and the city banners of New York, Philadelphia, Baltimore and Washington"></td>
-    <td><img src="docs/images/california.jpg" alt="Central California up close: the snowy Sierra, Central Valley farmland and the coast from San Luis Obispo to Los Angeles"></td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/rockies.jpg" alt="The Rockies and the Colorado Plateau: snow-capped ranges, mesas, the Great Basin, Denver and Salt Lake City"></td>
-    <td><img src="docs/images/lens-income.jpg" alt="The income lens: every county coloured by median household income"></td>
-  </tr>
-</table>
-
-## What's in it
-
-- **The map.** Painted hex terrain: forests, crop patchwork, wooded hills, snowy ranges, Great Basin ranges and
-  playas, Colorado Plateau mesas, marsh and suburbs. Coasts and lakes are smoothed. There are rivers and state
-  colours. Cities grow from villages into skylines across several hexes. All art is drawn in code.
-- **Yields.** The top bar and the city banners show Food, Production, Gold, Science and Culture. Gold is GDP from BEA.
-  The others are job counts by industry from the ACS. Click a yield for a report with leaderboards.
-- **Tile improvements.** Interstates and major highways, railroads, the principal ports (ranked by tonnage) and the
-  busiest airports. Turn them on and off from the **Map** menu.
-- **Military.** DoD installations are drawn as forts, one glyph per service, and the largest ranges as restricted
-  ground. The Military advisor has troops and defense dollars by state.
-- **Wonders.** 52 wonders, each chosen by a published rule: the most-visited national parks, the R1 universities
-  with the most R&D, and a set of landmarks.
-- **Trade routes.** The largest interstate freight flows between metro areas (FAF5) are drawn as caravan arcs.
-- **Lenses.** Colour every county by income, degrees, poverty, growth, broadband, homeownership, land cover, faith,
-  wellbeing, disasters, veterans and more. The legend is a histogram you can brush, and it states the caveats.
-- **City View.** Click a city:
-  - Its **citizens** appear as rows of little figures by occupation, age, commute, education and origin, so
-    San Jose's row looks different from Elkhart's.
-  - Its **districts** come from real industry specialisation (BLS QCEW location quotients): Campus, Commercial hub,
-    Industrial zone, Harbor, Theater square, Aerodrome and others. It gets a city-type badge such as
-    "Tech city" or "Motor city".
-  - It also shows GDP by industry, the workforce, resource sites, peer cities and the metro's hexes on the map.
-- **Advisors.** Docked dashboards for Energy & Resources, Economy, People, Prosperity & Housing, Knowledge, Land,
-  Military, Commerce and Culture, each linked both ways with the map. The **Explorer** turns any column of
-  states, metros or 3,100+ counties into a table and a scatter plot, and highlights your selection on the map.
-- **Sharing and navigation.**
-  - Every view has a link (the URL hash holds it), and share images are rendered off-screen.
-  - Search with `/`; press `?` for keyboard help.
-  - Works on phones.
-- **Art gallery** at `/dev/art.html`: every terrain, city, water, icon, banner and map-layer specimen at four zoom
-  levels, for working on the art.
-- **Trailer maker** at `/dev/trailer.html`: renders a 30-second 1080p MP4 trailer of the map frame by frame,
-  entirely in the browser (WebCodecs H.264 and AAC, and a small hand-written MP4 writer, with no tools to install).
-  Its soundtrack is an original score synthesised in code with the Web Audio API and timed to the cuts
-  (`web/dev/trailer/score.js`). The shots, captions, title and URL are in `web/dev/trailer/storyboard.js`.
+It remains a zero-dependency static site: plain ES modules + HTML5 Canvas 2D (no framework, no npm, no bundler) backed by
+a Python 3.11+ standard-library-only data pipeline.
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/), which fetches a suitable Python for you (3.11+). Nothing else needs
-installing.
-
 ```bash
-uv run python -m pipeline serve        # http://127.0.0.1:8765
+uv run python -m pipeline serve --port 8765   # http://127.0.0.1:8765
 ```
 
-The built data (`web/data/`, about 6 MB) is included, so that is all it takes to run it. `web/` is a self-contained
-static site that you can upload to any static host (Netlify, S3, GitHub Pages…).
+All generated JSON files (`web/data/`, ~4.9 MB) are already built, so `serve` works immediately.
 
-To make a deploy package:
-
-```bash
-uv run python -m pipeline package      # → usaciv.zip: one file to upload
-```
-
-`usaciv.zip` unzips to a `usaciv/` folder: `web/` without the dev pages, plus `usaciv-source.zip`: this whole project, minus downloads and
-caches, which the in-app help links to. If you publish your own copy, change the address `karpathy.ai/usaciv` in
-`web/index.html` (the social-card tags), in `SITE_URL` in `web/js/app/share.js` (printed on share images) and in
-`web/dev/trailer/storyboard.js`.
-
-To rebuild the data from the original publishers:
+### Rebuild & validate
 
 ```bash
-uv run python -m pipeline all          # download (cached) → process → build web/data/*.json → check
+uv run python -m pipeline list                        # 15 Mexican sources + 14 builders in dependency order
+uv run python -m pipeline all [--offline]             # fetch → process → build web/data/*.json → check
+uv run python -m pipeline check                       # validate web/data against DATA_CONTRACTS.md (0 FAIL)
+uv run python -m pipeline package                     # → mexicociv.zip + dist/mexicociv/mexicociv-source.zip
+uv run python -m unittest discover -s tests -v        # Python unit test suite
 ```
 
-The first full run downloads about 500 MB into `data/raw/` (not included in the source zip). Later runs reuse the cache.
+## Mexican data sources (15 sources, 48 cached files)
 
-## How it works
+Every number traces back to a public source listed with URLs and SHA-256 checksums in `web/data/sources.json` (and inside
+the in-app **Almanac / Almanaque**):
+
+| Source ID | Publisher | Used for |
+|---|---|---|
+| `inegi_boundaries` | INEGI Marco Geoestadístico & SUN (SEDATU/CONAPO/INEGI) | 32 state borders, 2,453 municipal polygons, 343 SUN metros/cities |
+| `inegi_censo` | INEGI Censo de Población y Vivienda 2020 + ENOE | Population, housing, internet, piped water, religion, indigenous speakers & 72 languages |
+| `datamexico_censo` | Secretaría de Economía DataMéxico / INEGI | Employment by SCIAN sector, occupations, wages, foreign-born |
+| `inegi_economy` | INEGI PIBEF / Censos Económicos / World Bank & Banxico | State & municipal GDP in current USD (`$1.83T`), SCIAN districts & remittances |
+| `coneval_social` | CONEVAL Medición de la Pobreza Municipal | Municipal income poverty, extreme poverty, Gini coefficient, social deprivation |
+| `conagua_water` | CONAGUA SINA Cuencas Hidrológicas | Basin water-stress index (`water_stress`) across 757 hydrological basins |
+| `pueblos_magicos` | SECTUR Programa Pueblos Mágicos | All 177 official Pueblos Mágicos with coordinates, year, and EN/ES descriptions |
+| `inah_conanp` | INAH Estadísticas de Visitantes, CONANP ANP & ANUIES | Archaeological pyramid wonders, national parks/biosphere reserves, research universities |
+| `energy_mines` | CFE / SENER / CENACE, SGM / CAMIMEX & CNH | Power plants, silver/gold/copper/iron/lithium mines, oil & gas provinces |
+| `transport_trade` | SICT, SEMAR Puertos, AFAC Aviación Civil | Ports, airports, and 40 interstate freight routes between 63 zones |
+| `military_disasters` | SEDENA, SEMAR, SHCP PEF & CENAPRED | Military zones/air bases/naval sectors, state defense spending, disaster declarations |
+| `inegi_usv` | INEGI Uso del Suelo y Vegetación Serie VII | Land-cover classes per hex (forests, selva, matorral, pastizal, agricultura, urbano) |
+| `etopo` | NOAA NCEI ETOPO 2022 / ETOPO1 | Elevation, alpine snow peaks (Pico de Orizaba, Popocatépetl), bathymetry |
+| `natural_earth` | Natural Earth 1:50m & 1:10m | Neighbouring land (US, Guatemala, Belize), lakes (Chapala, Cuitzeo), 60 rivers |
+| `natural_earth_roads` | Natural Earth v5.1.2 (1:10m) | Autopistas de cuota, federal highways, and main railway hex links |
+
+## Architecture
 
 ```
 pipeline/
-  core/       shared plumbing: cached downloads with a provenance manifest (fetch.py), the Source base class,
-              projection (geo.py), hex grid (hexgrid.py), atomic JSON IO (store.py)
-  sources/    one module per data source: fetch() raw files, process() → data/interim/<id>.json
-  build/      builders that put the sources onto the hex map → web/data/*.json
-  check.py    validates web/data against docs/DATA_CONTRACTS.md and prints a data-quality report
-tests/        unittest suite (standard library only)
+  core/       fetch + SHA-256 manifest, Source base class, Albers projection (17.5°N/29.5°N, -102°W), 16 km hexgrid
+  sources/    15 Mexican data-source modules → data/interim/<id>.json
+  build/      14 builders (world, cities, states, lenses, counties, resources, citizens, districts,
+              wonders, pueblos, infrastructure, trade, military, disasters, catalog) → web/data/*.json
+  check.py    validates web/data against docs/DATA_CONTRACTS.md (population conservation, ranks, nulls, schemas)
+tests/        unittest suite (Python standard library only)
 web/
-  js/         main.js (app shell), camera, hex grid (mirrors pipeline/core/hexgrid.py),
-              render/ (map layers, banners, off-screen snapshots) and render/art/ (all the tile art),
-              ui/ (panels, lenses, Almanac, minimap), app/ (app API, search, sharing, URL state),
-              ext/ (extensions: City View, Advisors, map layers)
-  data/       the generated JSON the browser loads
-  dev/        the art gallery
-docs/         DATA_CONTRACTS.md: the shape of every web/data file, shared by pipeline and browser
+  js/i18n.js  live EN | ES bilingual dictionary and in-memory metadata localizer (#lang=es)
+  js/render/  Canvas 2D hex terrain, Mesoamerican pyramids, Pueblos Mágicos, banners, off-screen share snapshots
+  js/ui/      Top bar, Lens histogram picker, City/State/Hex panels, Yield reports, Almanac
+  js/ext/     City View, Council of Advisors + Explorer, and static map layers
 ```
 
-The flow is always **source → interim → builder → web/data**:
+## Credits and licence
 
-- **Sources** know nothing about hexes or the UI. Each one turns a publisher's files into tidy JSON. Any `Source`
-  subclass with a `SourceInfo` is discovered automatically.
-- **Builders** put that data onto the shared 25 km hex grid (an Albers equal-area projection). They declare
-  `REQUIRES` and `PRODUCES`, run in dependency order and are skipped when they are up to date. A builder may define
-  `check(web_dir)` to add its own lines to the data-quality report.
-- **`catalog`** writes `sources.json` from the source registry and the download manifests (URL, sha256, size and
-  date of every file). That is the Almanac's bibliography, so provenance stays accurate automatically.
-- **`check`** is the gate: every line is PASS, NOTE, WARN or FAIL, and any FAIL exits 1.
-
-The browser side has a small app API (`web/js/app/api.js`, documented in `docs/DATA_CONTRACTS.md`). The City View,
-the Advisors and the map layers are all **extensions** built on it, and so can anything you add:
-- `registerStaticLayer` draws into the cached map.
-- `registerOverlay` draws per frame.
-- `registerMode` and `ui.dock` give you a docked screen.
-- `addMapToggle` adds a switch to the Map menu.
-- `loadData` lazy-loads a data file.
-- `setHighlight` links a view to the map.
-
-### Commands
-
-```bash
-uv run python -m pipeline list                        # sources and builders (in build order)
-uv run python -m pipeline fetch [source …]            # download raw files (cached; --force re-downloads)
-uv run python -m pipeline process [source …]          # raw → data/interim/<source>.json
-uv run python -m pipeline build [builder …]           # interim → web/data; up-to-date builders are skipped
-uv run python -m pipeline build cities --deps         # …also run the builders `cities` depends on
-uv run python -m pipeline build --force               # rebuild everything
-uv run python -m pipeline check                       # validate web/data + data-quality report (exit 1 on FAIL)
-uv run python -m pipeline all [--offline]             # fetch + process + build + check
-uv run python -m pipeline serve [--port 8765]         # serve web/
-uv run python -m pipeline package                     # usaciv.zip: the site to upload, with the source inside
-uv run python -m unittest discover -s tests           # tests
-```
-
-`--offline` never touches the network: it uses the newest complete cached release of each source.
-
-### Adding a data source
-
-1. Create `pipeline/sources/<name>.py` with a `Source` subclass. Give it a `SourceInfo` (title, publisher,
-   license, description, what it's used for), a `fetch()` that calls `self.download(url, filename)`, and a
-   `process()` that returns a dict.
-2. Use it from a builder: extend an existing one or add a module to `pipeline/build/` with `REQUIRES`, `PRODUCES`
-   and `build()`. A new lens is just another entry in `lenses.json`. Document any new file shape in
-   `docs/DATA_CONTRACTS.md`.
-3. Run `uv run python -m pipeline fetch <name> && uv run python -m pipeline process <name> && uv run python -m pipeline build --deps <builder> && uv run python -m pipeline check`.
-
-## Data sources
-
-All are public and none needs an API key: 31 sources in all. The Almanac (open it from the top bar) lists the exact
-files, URLs, checksums and caveats.
-
-| Source | Publisher | Used for |
-|---|---|---|
-| Cartographic boundaries 2023, 1:20M | U.S. Census Bureau | Land vs. water, state borders, county lookup |
-| Gazetteer 2024 | U.S. Census Bureau | City locations, county land area |
-| CBSA delineation files, July 2023 | Census / OMB | Metro member counties, principal cities |
-| American Community Survey 1-year (2025) | U.S. Census Bureau | City and state yields and panels, citizens, the national top bar |
-| American Community Survey 5-year (2024) | U.S. Census Bureau | County lenses, veterans |
-| Population estimates (vintage 2025) | U.S. Census Bureau | Population growth, yearly metro population |
-| CAGDP2, GDP by county and industry | Bureau of Economic Analysis | Gold yield (GDP), GDP by industry |
-| ETOPO1 via ERDDAP | NOAA NCEI | Relief, hill-shading, ocean depth |
-| NLCD 2021 | USGS / MRLC | Land cover |
-| Natural Earth 1:50m and 1:10m | Natural Earth | Neighbouring countries, lakes, rivers, roads, railroads |
-| EIA-860M generator inventory | Energy Information Administration | Power plants |
-| Mine-level coal production | Energy Information Administration | Coal mines |
-| Mines data set | Mine Safety and Health Administration | Mine locations, metal mines |
-| Tight oil & shale gas plays | Energy Information Administration | Oil and gas resources |
-| QCEW annual averages by county | Bureau of Labor Statistics | Districts and city-type badges |
-| Principal Ports of the United States | U.S. Army Corps of Engineers | Ports |
-| Enplanements, all-cargo data, NASR | Federal Aviation Administration | Airports |
-| Freight Analysis Framework FAF5 | FHWA / BTS | Trade routes |
-| MIRTA installations and ranges, FY2025 | Department of Defense | Forts, restricted ground |
-| Personnel by duty state | Defense Manpower Data Center | Troops by state |
-| Defense Spending by State | DoD Office of Local Defense Community Cooperation | Defense dollars by state |
-| Park boundaries; Visitor Use Statistics | National Park Service | Park wonders, protected land |
-| National Historic Landmarks | National Park Service | Landmark wonders |
-| IPEDS directory and enrollment | NCES, Department of Education | Universities |
-| HERD Survey | National Science Foundation (NCSES) | Universities ranked by R&D |
-| 2020 U.S. Religion Census | ASARB, distributed by ARDA | Faith lenses |
-| PLACES county data | CDC | Wellbeing lens |
-| Disaster Declarations Summaries | FEMA (OpenFEMA) | Disasters lens |
-| Billion-Dollar Weather and Climate Disasters | NOAA NCEI | Billion-dollar disasters by state |
-
-### Reading the map honestly
-
-The map is drawn to be fun, but the numbers are real, so it is worth knowing where the game metaphor stops:
-
-- **Yields are names given to real figures.** Gold is GDP. Food, Production, Science and Culture are job counts by
-  industry, counted where people live.
-- **Positions are schematic.** Each hex is about 1,600 km² and shows the place it covers. District plaques show
-  what a metro specialises in, not where in the metro those jobs are. Roads and rail are generalised line work.
-- **Missing data stays missing:** it is null, never 0. Where a publisher suppresses a figure, the map says so or
-  marks the estimate (≈).
-- **Selections are rules, not opinions.** Wonders, forts and trade routes are picked by rules that are published
-  inside the data files and shown in the app.
-- **Every lens states its caveat.** For example, the Religion Census counts congregations' adherents, not what
-  residents believe, and covers about half the population.
-
-### Credits and terms
-
-The code is MIT-licensed (see [LICENSE](LICENSE)). That licence covers the code only, not the data. Most of the
-data comes from U.S. federal agencies and is in the public domain. Natural Earth is public domain. The faith lenses
-are figures derived from the 2020 U.S. Religion Census (© 2022 ASARB). They are used under the ARDA usage terms,
-which ask for credit to the Association of Statisticians of American Religious Bodies and the Association of
-Religion Data Archives. Please keep that credit if you reuse them.
-
-The look is inspired by turn-based 4X strategy games, but every glyph, icon and texture here is original and drawn
-in code. This project is not affiliated with or endorsed by any game publisher.
-
-## Ideas
-
-- A county-level elections lens.
-- Alaska and Hawaii insets, so the whole country is on the map.
-- USDA crops as agricultural resources.
-- A county "Specialisation" lens from `districts.json`.
-- A time slider: yearly population (2020 onwards) is already in `cities.json`, and BEA has GDP history.
-
-Forks and experiments are welcome.
+- Original architecture, visual design, and `usaciv` engine by **Andrej Karpathy** ([karpathy.ai/usaciv](https://karpathy.ai/usaciv)), MIT-licensed (see [LICENSE](LICENSE)).
+- Adapted for Mexico (`mexicociv`) using open public data from INEGI, CONEVAL, CONAGUA, SECTUR, INAH, CONANP, ANUIES, CFE, SGM, CNH, SEMAR, AFAC, SICT, SEDENA, CENAPRED, Banxico, World Bank, Natural Earth, and NOAA. INEGI datasets are used under the *Libre Uso MX* terms (crediting INEGI as the source).

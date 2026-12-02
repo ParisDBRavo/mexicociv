@@ -7,6 +7,7 @@ import { createScatter } from "../core/scatter.js";
 import { section, tiles, segmented, mapPicker, frameBtn, sourcesHtml, topBy } from "../core/view.js";
 import { rowsHighlight } from "../core/data.js";
 import { scienceLens } from "../core/lenses.js";
+import { tr } from "../../../i18n.js";
 
 const METRO_MIN = 250000;
 
@@ -63,7 +64,7 @@ export function mount(ctx) {
     const list = mode === "abs" ? topBy(metros.rows, (r) => r.v.y_science, { n: 12 }) : topBy(metros.rows, share, { n: 12, min: METRO_MIN });
     barList(sHost, {
       rank: true, ariaLabel: "Science leaders",
-      rows: list.map((x) => ({ key: x.r.key, label: x.r.name, sub: mode === "abs" ? pct(share(x.r)) : `×${(share(x.r) / usShare).toFixed(2)} U.S.`, value: x.v, text: mode === "abs" ? count3(x.v) : pct(x.v), color: sci?.color, row: x.r })),
+      rows: list.map((x) => ({ key: x.r.key, label: x.r.name, sub: mode === "abs" ? pct(share(x.r)) : `×${(share(x.r) / usShare).toFixed(2)} MX`, value: x.v, text: mode === "abs" ? count3(x.v) : pct(x.v), color: sci?.color, row: x.r })),
       onHover: (r) => link.hover(r ? rowsHighlight(metros, [r.row]) : null),
       onClick: (r) => metros.focus(r.row),
     });
@@ -82,7 +83,7 @@ export function mount(ctx) {
   dCtl.className = "adv-row";
   dBody.appendChild(dCtl);
   let level = "counties";
-  segmented(dCtl, { label: "Places", value: level, options: [{ value: "counties", label: "Counties" }, { value: "metros", label: "Metros" }], onChange: (v) => { level = v; drawDeg(); } });
+  segmented(dCtl, { label: "Places", value: level, options: [{ value: "counties", label: tr("Municipalities", "Municipios") }, { value: "metros", label: "Metros" }], onChange: (v) => { level = v; drawDeg(); } });
   const lv = () => data.levels[level];
   const inc = (r) => (level === "counties" ? r.v.income : r.v.median_income);
   const bbDom = robustDomain(counties.rows.map((r) => r.v.broadband), 0.02) || [0.7, 0.95];
@@ -118,22 +119,22 @@ export function mount(ctx) {
   drawDeg();
 
   // --- broadband ------------------------------------------------------------------------------------------------
-  const bBody = section(el, { title: "Who is offline", note: "Counties by the share of households with any broadband subscription (cable, fibre, DSL, satellite or a cellular data plan). Hover a bar to outline those counties." });
+  const bBody = section(el, { title: tr("Who is offline", "Brecha digital"), note: "Municipalities by the share of households with home internet access (INEGI Censo VPH_INTER). Hover a bar to outline those municipalities." });
   const bHost = document.createElement("div");
   bBody.appendChild(bHost);
   const bbHist = histogram(bHost, {
-    values: counties.rows.map((r) => ({ key: r.key, v: r.v.broadband })), bins: 30, domain: [0.5, 1], height: 120,
-    fmt: (v) => fmtShort("pct", v), unitLabel: "counties", label: "Histogram of county broadband shares",
+    values: counties.rows.map((r) => ({ key: r.key, v: r.v.broadband })), bins: 30, domain: [0.1, 1], height: 120,
+    fmt: (v) => fmtShort("pct", v), unitLabel: "municipalities", label: "Histogram of municipal internet shares",
     colorOf: (_, t) => colorScale({ type: "seq", domain: [0, 1], ramp: RAMPS.seq })(t),
     onHover: (bin) => link.hover(bin ? rowsHighlight(counties, bin.keys.map((k) => counties.byKey.get(k)), { dim: true }) : null),
   });
   createTable(bBody, {
-    caption: "County broadband", rank: true, maxHeight: 240, search: "Search counties",
+    caption: "Municipal internet", rank: true, maxHeight: 240, search: "Search municipalities",
     rows: counties.rows.filter((r) => fin(r.v.broadband)),
     columns: [
-      { key: "name", label: "County", align: "l", value: (r) => r.name, html: (r) => `${esc(r.name)} <span class="sub">${esc(r.sub)}</span>` },
+      { key: "name", label: tr("Municipality", "Municipio"), align: "l", value: (r) => r.name, html: (r) => `${esc(r.name)} <span class="sub">${esc(r.sub)}</span>` },
       { key: "population", label: "People", value: (r) => r.v.population, text: (r) => count3(r.v.population) },
-      { key: "broadband", label: "Broadband", value: (r) => r.v.broadband, text: (r) => pct(r.v.broadband), bar: { max: 1, color: "rgba(74,134,214,.4)" } },
+      { key: "broadband", label: "Internet", value: (r) => r.v.broadband, text: (r) => pct(r.v.broadband), bar: { max: 1, color: "rgba(74,134,214,.4)" } },
       { key: "bachelors", label: "Degrees", value: (r) => r.v.bachelors, text: (r) => pct(r.v.bachelors) },
     ],
     sort: { key: "broadband", dir: "asc" },
@@ -141,12 +142,12 @@ export function mount(ctx) {
     onClick: (r) => counties.focus(r),
   });
 
-  el.insertAdjacentHTML("beforeend", sourcesHtml(data, ["acs_1yr", "acs_5yr"], [
-    "Science workers are counted where they live (ACS), not where they work, and cover whole industries (a law firm's receptionist counts; a hospital's researcher does not).",
-    `Degrees and broadband are ${esc(data.countyVintage)} county figures; metro values here are population-weighted roll-ups of their counties.`,
-    "The Science jobs map colours metro and micro areas only (grey hexes are outside them), because the yields come from 1-year ACS data that skip small places.",
-    "Broadband means any paid subscription, including a phone data plan: it measures access at home, not speed.",
-    ...(data.countiesOffMap ? [`${int(data.countiesOffMap)} of the smallest counties are smaller than one hex, so selecting them outlines nothing on the map.`] : []),
+  el.insertAdjacentHTML("beforeend", sourcesHtml(data, ["inegi_censo", "datamexico_censo"], [
+    "Science workers are counted where they live (INEGI Censo / DataMéxico SCIAN), and cover professional, scientific & technical services and information.",
+    `Degrees and internet access are ${esc(data.countyVintage)} municipal figures; metro values here are population-weighted roll-ups of their municipalities.`,
+    "The Science jobs map colours SUN urban and metro areas (grey hexes are outside them).",
+    "Home internet (VPH_INTER) measures inhabited private dwellings with internet access.",
+    ...(data.countiesOffMap ? [`${int(data.countiesOffMap)} of the smallest municipalities are smaller than one hex.`] : []),
   ]));
 
   return {

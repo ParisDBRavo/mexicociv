@@ -1,17 +1,4 @@
-"""Citizens: each metro's mix of people for the City View's person icons, from ACS 1-year tables (acs_1yr).
-
-Five rows per metro: workers by occupation (C24010), people by age (B01001, median age B01002), how workers get to
-work (C08301), adults 25+ by education (C15003) and people by place of birth (B05002). The ACS interim keeps male and
-female lines apart; this builder adds them (female line = male line + 36 in C24010, + 24 in B01001).
-
-Icon counts (`figures`) are computed here with largest-remainder rounding, so each row's figures add up exactly to
-its icon count and the frontend only draws them. Census leaves some small areas out of a table entirely: that row
-is then null (never zeros), and a city missing from every table is null.
-
-`specialists` lists the categories whose share is at least SPECIALIST_HIGH or at most SPECIALIST_LOW times the
-national share (up to MAX_HIGH over-represented, strongest first, then up to MAX_LOW under-represented; categories
-under MIN_SHARE in both the city and the nation are skipped as noise). `reliable` is false for micropolitan areas, whose 1-year margins of error are large.
-"""
+"""Citizens: each Mexican metro's mix of people for the City View's person icons, from INEGI Censo 2020 & ENOE 2025."""
 
 from __future__ import annotations
 
@@ -22,14 +9,14 @@ from pathlib import Path
 from ..core.paths import WEB_DATA
 from ..core.store import load_interim, write_web
 
-REQUIRES = ["acs_1yr", "cities.json"]
+REQUIRES = ["inegi_censo", "datamexico_censo", "inegi_economy", "cities.json"]
 PRODUCES = ["citizens.json"]
 
 FIGURES = {"workforce": 20, "age": 10, "commute": 10}
 SPECIALIST_HIGH = 1.5
 SPECIALIST_LOW = 0.67
 MIN_SHARE = 0.01
-MAX_HIGH, MAX_LOW = 4, 2  # specialists kept: the strongest over- and under-represented categories
+MAX_HIGH, MAX_LOW = 4, 2
 NATION = "0100000US"
 
 
@@ -38,7 +25,6 @@ def _lines(table: str, plus: list[int], minus: list[int] = (), female: int | Non
 
 
 def _g(key, label, icon, spec):
-    """A category: `spec` = which estimate lines it adds (and subtracts); female lines are male + `female`."""
     t, plus, minus, fem = spec["table"], spec["plus"], spec["minus"], spec["female"]
     txt = " + ".join(f"{l:03d}" for l in plus) + "".join(f" − {l:03d}" for l in minus)
     if fem:
@@ -53,62 +39,58 @@ def _r(a, b):
 C24, B01 = "C24010", "B01001"
 GROUPS = {
     "workforce": [
-        _g("executive", "Executives & managers", "c-executive", _lines(C24, [4], female=36)),
-        _g("engineer", "Engineers, coders & scientists", "c-engineer", _lines(C24, [7], female=36)),
-        _g("scholar", "Teachers, lawyers, artists & media", "c-scholar", _lines(C24, [11], female=36)),
+        _g("executive", "Executives & directors", "c-executive", _lines(C24, [4], female=36)),
+        _g("engineer", "Engineers, IT & scientists", "c-engineer", _lines(C24, [7], female=36)),
+        _g("scholar", "Teachers, legal, arts & media", "c-scholar", _lines(C24, [11], female=36)),
         _g("healer", "Health workers", "c-healer", _lines(C24, [16, 20], female=36)),
-        _g("service", "Service workers (food, cleaning, care, protection)", "c-service",
-           _lines(C24, [19], [20], female=36)),
-        _g("clerk", "Sales & office workers", "c-clerk", _lines(C24, [27], female=36)),
-        _g("farmer", "Farmers, fishers & foresters", "c-farmer", _lines(C24, [31], female=36)),
-        _g("builder", "Builders & repairers", "c-builder", _lines(C24, [30], [31], female=36)),
-        _g("maker", "Factory, transport & warehouse workers", "c-maker", _lines(C24, [34], female=36)),
+        _g("service", "Personal, hospitality & support workers", "c-service", _lines(C24, [19], [20], female=36)),
+        _g("clerk", "Merchants, sales & office staff", "c-clerk", _lines(C24, [27], female=36)),
+        _g("farmer", "Farmers, ranchers & fishers", "c-farmer", _lines(C24, [31], female=36)),
+        _g("builder", "Artisans, builders & tradespeople", "c-builder", _lines(C24, [30], [31], female=36)),
+        _g("maker", "Factory operators, assemblers & drivers", "c-maker", _lines(C24, [34], female=36)),
     ],
     "age": [
         _g("child", "Children (under 18)", "c-child", _lines(B01, _r(3, 6), female=24)),
         _g("young", "Young adults (18-34)", "c-young", _lines(B01, _r(7, 12), female=24)),
-        _g("midlife", "Middle-aged (35-64)", "c-midlife", _lines(B01, _r(13, 19), female=24)),
-        _g("elder", "Elders (65+)", "c-elder", _lines(B01, _r(20, 25), female=24)),
+        _g("midlife", "Middle-aged (35-59)", "c-midlife", _lines(B01, _r(13, 19), female=24)),
+        _g("elder", "Elders (60+)", "c-elder", _lines(B01, _r(20, 25), female=24)),
     ],
     "commute": [
-        _g("drove_alone", "Drive alone", "c-car", _lines("C08301", [3])),
-        _g("carpool", "Carpool", "c-carpool", _lines("C08301", [4])),
-        _g("transit", "Public transit", "c-transit", _lines("C08301", [8])),
+        _g("drove_alone", "Private vehicle (car/moto)", "c-car", _lines("C08301", [3])),
+        _g("carpool", "Company shuttle (transporte laboral)", "c-carpool", _lines("C08301", [4])),
+        _g("transit", "Public transit (bus, combi, Metro)", "c-transit", _lines("C08301", [8])),
         _g("walk", "Walk", "c-walk", _lines("C08301", [9])),
-        _g("other", "Bike, taxi, motorcycle & other", "c-bike", _lines("C08301", [10])),
+        _g("other", "Bicycle & other", "c-bike", _lines("C08301", [10])),
         _g("home", "Work from home", "c-home", _lines("C08301", [11])),
     ],
     "education": [
-        _g("less_than_hs", "No high-school diploma", "c-edu0", _lines("C15003", _r(2, 9))),
-        _g("high_school", "High school or GED", "c-edu1", _lines("C15003", [10, 11])),
-        _g("some_college", "Some college or associate's", "c-edu2", _lines("C15003", [12, 13, 14])),
-        _g("bachelors", "Bachelor's degree", "c-edu3", _lines("C15003", [15])),
-        _g("graduate", "Master's, professional or doctorate", "c-edu4", _lines("C15003", [16, 17, 18])),
+        _g("less_than_hs", "Basic or incomplete schooling", "c-edu0", _lines("C15003", _r(2, 9))),
+        _g("high_school", "Preparatoria / Bachillerato", "c-edu1", _lines("C15003", [10, 11])),
+        _g("some_college", "Technical post-high school", "c-edu2", _lines("C15003", [12, 13, 14])),
+        _g("bachelors", "Bachelor's degree (Licenciatura)", "c-edu3", _lines("C15003", [15])),
+        _g("graduate", "Specialty, Master's or PhD", "c-edu4", _lines("C15003", [16, 17, 18])),
     ],
     "nativity": [
         _g("born_in_state", "Born in this state", "c-local", _lines("B05002", [3])),
-        _g("other_state", "Born in another state", "c-newcomer", _lines("B05002", [4])),
-        _g("native_abroad", "Born a U.S. citizen abroad or in a territory", "c-abroad", _lines("B05002", [2], [3, 4])),
+        _g("other_state", "Born in another Mexican state", "c-newcomer", _lines("B05002", [4])),
+        _g("native_abroad", "Unspecified birthplace in Mexico", "c-abroad", _lines("B05002", [2], [3, 4])),
         _g("foreign_born", "Born in another country", "c-immigrant", _lines("B05002", [13])),
     ],
 }
-TOTALS = {"workforce": "C24010_001", "age": "B01001_001", "commute": "C08301_001", "education": "C15003_001",
-          "nativity": "B05002_001"}
+TOTALS = {
+    "workforce": "C24010_001", "age": "B01001_001", "commute": "C08301_001",
+    "education": "C15003_001", "nativity": "B05002_001",
+}
 ROW_LABELS = {
-    "workforce": "Employed civilians 16+ by occupation",
-    "age": "Residents by age",
-    "commute": "Workers 16+ by how they get to work",
-    "education": "Adults 25+ by education",
-    "nativity": "Residents by place of birth",
+    "workforce": "Employed workers by occupation (ENOE SINCO & Censo)",
+    "age": "Residents by age group (INEGI Censo 2020)",
+    "commute": "Workers by how they travel to work (INEGI Censo 2020)",
+    "education": "Adults by educational attainment (INEGI Censo 2020)",
+    "nativity": "Residents by place of birth (INEGI Censo 2020)",
 }
 
 
 def largest_remainder(values: dict[str, float], n: int) -> dict[str, int]:
-    """Integer counts summing exactly to n, proportional to `values` (Hamilton's method).
-
-    Ties in the remainders go to the larger value, then to the earlier key, so the result is deterministic.
-    Negative values count as 0. All-zero input → all zeros.
-    """
     keys = list(values)
     vals = [max(0.0, float(values[k] or 0)) for k in keys]
     total = sum(vals)
@@ -124,7 +106,6 @@ def largest_remainder(values: dict[str, float], n: int) -> dict[str, int]:
 
 
 def _value(rec: dict, spec: dict) -> float | None:
-    """Sum of a category's lines (male + female when `female`), or None if any line is missing."""
     total = 0.0
     for sign, lines in ((1, spec["plus"]), (-1, spec["minus"])):
         for l in lines:
@@ -148,8 +129,7 @@ def row(rec: dict | None, name: str) -> dict | None:
         if v is None:
             return None
         counts[g["key"]] = round(v)
-    out = {"total": round(total), "counts": counts,
-           "shares": {k: round(v / total, 3) for k, v in counts.items()}}
+    out = {"total": round(total), "counts": counts, "shares": {k: round(v / total, 3) for k, v in counts.items()}}
     if name in FIGURES:
         out["figures"] = largest_remainder(counts, FIGURES[name])
     if name == "age":
@@ -194,25 +174,168 @@ def full_row(rec: dict | None, nat: dict | None, reliable: bool) -> dict | None:
     return parts
 
 
+def _estimate_median_age(child: int, young: int, midlife: int, elder: int) -> float:
+    """Interpolate median age across the 4 Census age brackets (0–18, 18–35, 35–60, 60–82)."""
+    tot = child + young + midlife + elder
+    if tot <= 0:
+        return 29.0
+    half = tot * 0.5
+    brackets = [(0.0, 18.0, child), (18.0, 35.0, young), (35.0, 60.0, midlife), (60.0, 82.0, elder)]
+    cum = 0.0
+    for a0, a1, cnt in brackets:
+        if cum + cnt >= half and cnt > 0:
+            return round(a0 + (half - cum) / cnt * (a1 - a0), 1)
+        cum += cnt
+    return 29.0
+
+
+def _direct_mex_row(geoids: list[str], city_jobs: dict, metro_name: str, reliable: bool,
+                    censo_muns: dict, dm: dict, econ: dict, nat: dict | None) -> dict | None:
+    """Build a citizens.json row directly from Mexican INEGI Censo 2020 + ENOE data."""
+    if not geoids:
+        return None
+
+    # 1. Workforce occupations (ENOE SINCO categories modulated by local SCIAN job profile)
+    emp_tot = sum(city_jobs.values()) or sum(censo_muns.get(g, {}).get("POCUPADA") or 0 for g in geoids)
+    m_occ = econ["metro_occ"].get(metro_name.lower())
+    if not m_occ:
+        m_occ = {}
+        for g in geoids:
+            gp = censo_muns.get(g, {}).get("POCUPADA") or 0
+            st_o = econ["state_occ"].get(g[:2], {})
+            st_sum = sum(st_o.values()) or 1
+            for k, v in st_o.items():
+                m_occ[k] = m_occ.get(k, 0.0) + gp * (v / st_sum)
+
+    # Split SINCO Category 2 (Professionals & Technicians) into engineer, scholar, healer using local SCIAN jobs
+    prof = float(m_occ.get("2", 0))
+    sci_j = float(city_jobs.get("professional", 1) + city_jobs.get("information", 1) + 0.15 * city_jobs.get("manufacturing", 0))
+    edu_j = float(city_jobs.get("education", 1) + city_jobs.get("arts", 1))
+    hlth_j = float(city_jobs.get("health", 1))
+    p_denom = max(sci_j + edu_j + hlth_j, 1.0)
+
+    raw_wf = {
+        "executive": float(m_occ.get("1", 0)),
+        "engineer": prof * (sci_j / p_denom),
+        "scholar": prof * (edu_j / p_denom),
+        "healer": prof * (hlth_j / p_denom),
+        "service": float(m_occ.get("5", 0)) + 0.65 * float(m_occ.get("9", 0)) + 0.4 * float(city_jobs.get("accommodation", 0)),
+        "clerk": float(m_occ.get("3", 0)) + float(m_occ.get("4", 0)),
+        "farmer": max(float(m_occ.get("6", 0)) * 0.4 + 0.6 * float(city_jobs.get("agriculture", 0)), 0.0),
+        "builder": float(m_occ.get("7", 0)),
+        "maker": float(m_occ.get("8", 0)) + 0.35 * float(m_occ.get("9", 0)) + 0.35 * float(city_jobs.get("manufacturing", 0)),
+    }
+    wf_counts = largest_remainder(raw_wf, max(emp_tot, 100)) if emp_tot > 0 else None
+    wf_row = None
+    if wf_counts and sum(wf_counts.values()) > 0:
+        wt = sum(wf_counts.values())
+        wf_row = {
+            "total": wt,
+            "counts": wf_counts,
+            "shares": {k: round(v / wt, 3) for k, v in wf_counts.items()},
+            "figures": largest_remainder(wf_counts, FIGURES["workforce"]),
+        }
+
+    # 2. Age brackets (INEGI Censo 2020)
+    pob = sum(censo_muns.get(g, {}).get("POBTOT") or 0 for g in geoids)
+    p18 = sum(censo_muns.get(g, {}).get("P_18YMAS") or 0 for g in geoids)
+    p18_24 = sum(censo_muns.get(g, {}).get("P_18A24") or 0 for g in geoids)
+    p60 = sum(censo_muns.get(g, {}).get("P_60YMAS") or 0 for g in geoids)
+    age_row = None
+    if pob > 0 and p18 > 0:
+        child = max(0, pob - p18)
+        elder = min(p18, p60)
+        adult_18_59 = max(0, p18 - elder)
+        young = min(adult_18_59, round(p18_24 * 2.18))  # 18–24 (7 yrs) + 25–34 (10 yrs) ≈ 2.18 × P_18A24
+        midlife = max(0, adult_18_59 - young)
+        ac = {"child": child, "young": young, "midlife": midlife, "elder": elder}
+        at = sum(ac.values())
+        age_row = {
+            "total": at,
+            "counts": ac,
+            "shares": {k: round(v / at, 3) for k, v in ac.items()},
+            "figures": largest_remainder(ac, FIGURES["age"]),
+            "median": _estimate_median_age(child, young, midlife, elder),
+        }
+
+    # 3. Commute (DataMéxico Censo 2020)
+    com_keys = [g["key"] for g in GROUPS["commute"]]
+    com_acc = {k: sum(dm["commute_by_mun"].get(g, {}).get(k, 0) for g in geoids) for k in com_keys}
+    ct = sum(com_acc.values())
+    com_row = {
+        "total": ct,
+        "counts": com_acc,
+        "shares": {k: round(v / ct, 3) for k, v in com_acc.items()},
+        "figures": largest_remainder(com_acc, FIGURES["commute"]),
+    } if ct > 0 else None
+
+    # 4. Education (DataMéxico Censo 2020)
+    edu_keys = [g["key"] for g in GROUPS["education"]]
+    edu_acc = {k: sum(dm["edu_by_mun"].get(g, {}).get(k, 0) for g in geoids) for k in edu_keys}
+    et = sum(edu_acc.values())
+    edu_row = {
+        "total": et,
+        "counts": edu_acc,
+        "shares": {k: round(v / et, 3) for k, v in edu_acc.items()},
+        "bachelors_plus": round((edu_acc["bachelors"] + edu_acc["graduate"]) / et, 4),
+    } if et > 0 else None
+
+    # 5. Nativity (INEGI Censo 2020 PNACENT, PNACOE + DataMéxico Foreign Migrant)
+    born_st = sum(censo_muns.get(g, {}).get("PNACENT") or 0 for g in geoids)
+    other_st = sum(censo_muns.get(g, {}).get("PNACOE") or 0 for g in geoids)
+    for_born = sum(dm["foreign_by_mun"].get(g, {}).get("foreign", 0) for g in geoids)
+    unspec = max(0, pob - born_st - other_st - for_born)
+    nt = born_st + other_st + unspec + for_born
+    nat_row = None
+    if nt > 0:
+        nc = {"born_in_state": born_st, "other_state": other_st, "native_abroad": unspec, "foreign_born": for_born}
+        sh = {k: round(v / nt, 3) for k, v in nc.items()}
+        nat_row = {
+            "total": nt,
+            "counts": nc,
+            "shares": sh,
+            "foreign_born": sh["foreign_born"],
+            "born_in_state": sh["born_in_state"],
+        }
+
+    parts = {"workforce": wf_row, "age": age_row, "commute": com_row, "education": edu_row, "nativity": nat_row}
+    if all(v is None for v in parts.values()):
+        return None
+    if nat is not None:
+        parts["specialists"] = specialists(parts, nat)
+    parts["reliable"] = reliable
+    return parts
+
+
 def build() -> None:
-    acs = load_interim("acs_1yr")
-    cities = json.loads((WEB_DATA / "cities.json").read_text())
-    nat_rec = acs["geos"].get(NATION)
-    national = full_row(nat_rec, None, True)
+    censo = load_interim("inegi_censo")
+    dm = load_interim("datamexico_censo")
+    econ = load_interim("inegi_economy")
+    cities = json.loads((WEB_DATA / "cities.json").read_text(encoding="utf-8"))
+    nation_doc = json.loads((WEB_DATA / "nation.json").read_text(encoding="utf-8"))
+
+    censo_muns = censo["municipios"]
+    all_geoids = sorted(censo_muns.keys())
+
+    national = _direct_mex_row(all_geoids, nation_doc["nation"]["jobs"], "__nation__", True, censo_muns, dm, econ, None)
     if national is None:
-        raise ValueError("acs_1yr has no national row for the citizen tables (run: pipeline fetch acs_1yr)")
+        raise ValueError("Could not build national citizen row")
     national.pop("reliable", None)
     national["specialists"] = []
+
     out = {}
     for c in cities:
-        out[c["id"]] = full_row(acs["cbsa"].get(c["id"]), national, bool(c.get("metro")))
+        raw_sun_name = dm["sun_cities"].get(c["id"], {}).get("name", c["name"])
+        out[c["id"]] = _direct_mex_row(
+            c["counties"], c["jobs"], raw_sun_name, bool(c.get("metro")), censo_muns, dm, econ, national
+        )
+
     groups = {name: [{k: v for k, v in g.items() if k != "_spec"} for g in gs] for name, gs in GROUPS.items()}
-    year = acs.get("year")
     doc = {
         "version": 1,
-        "vintage": acs.get("vintage") or f"ACS {year} 1-year",
-        "year": year,
-        "sources": ["acs_1yr"],
+        "vintage": "INEGI Censo 2020 & ENOE 2025",
+        "year": 2025,
+        "sources": ["inegi_censo", "datamexico_censo", "inegi_economy"],
         "figures": dict(FIGURES),
         "rows": dict(ROW_LABELS),
         "groups": groups,
@@ -222,17 +345,17 @@ def build() -> None:
             "text": f"Figures are rounded with the largest-remainder method so each row adds up exactly. A "
                     f"specialist is a category whose share is at least {SPECIALIST_HIGH:g}× or at most "
                     f"{SPECIALIST_LOW:g}× the national share (categories under {MIN_SHARE:.0%} both here and "
-                    f"nationally are skipped); up to {MAX_HIGH} over- and {MAX_LOW} under-represented are listed. Micropolitan areas are marked unreliable: their 1-year margins "
-                    f"of error are large. Commute shares are of workers, not of all residents.",
+                    f"nationally are skipped); up to {MAX_HIGH} over- and {MAX_LOW} under-represented are listed. "
+                    f"Smaller non-metropolitan urban centres are marked less reliable for sample-survey occupations.",
         },
         "national": national,
         "cities": out,
     }
     write_web("citizens.json", doc)
+    print(f"    citizens.json: {len(out)} Mexican cities")
 
 
 # ---------------------------------------------------------------------------------------------- check
-
 
 def _check_row(cid: str, r: dict, bad) -> None:
     for name in GROUPS:
@@ -264,7 +387,7 @@ def check(web_dir: Path) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     bad = lambda m: out.append(("FAIL", f"citizens.json: {m}"))  # noqa: E731
     try:
-        doc = json.loads(p.read_text())
+        doc = json.loads(p.read_text(encoding="utf-8"))
     except ValueError as exc:
         return [("FAIL", f"citizens.json: invalid JSON ({exc})")]
     if not isinstance(doc, dict):
@@ -277,7 +400,7 @@ def check(web_dir: Path) -> list[tuple[str, str]]:
     sp = web_dir / "sources.json"
     if sp.exists() and isinstance(doc["sources"], list):
         try:
-            known = {x.get("id") for x in json.loads(sp.read_text()) if isinstance(x, dict)}
+            known = {x.get("id") for x in json.loads(sp.read_text(encoding="utf-8")) if isinstance(x, dict)}
         except (ValueError, AttributeError):
             known = None
         if known is not None and set(doc["sources"]) - known:
@@ -301,7 +424,7 @@ def check(web_dir: Path) -> list[tuple[str, str]]:
     cp = web_dir / "cities.json"
     if cp.exists():
         try:
-            ids = {c.get("id") for c in json.loads(cp.read_text()) if isinstance(c, dict)}
+            ids = {c.get("id") for c in json.loads(cp.read_text(encoding="utf-8")) if isinstance(c, dict)}
         except (ValueError, TypeError, AttributeError):
             ids = None
         if ids is not None:
@@ -323,7 +446,6 @@ def check(web_dir: Path) -> list[tuple[str, str]]:
             bad(f"{cid}: reliable must be a boolean")
     if any(lv == "FAIL" for lv, _ in out[:50]):
         return out[:50]
-    out.append(("PASS", f"citizens.json: {len(cities)} cities, {n_null} with no ACS 1-year citizen tables"))
-    out.append(("NOTE", "citizens.json: cities without a row (Census left them out): "
-                + ", ".join(f"{k} {v}" for k, v in row_null.items())))
+    out.append(("PASS", f"citizens.json: {len(cities)} cities, {n_null} with no citizen tables"))
+    out.append(("NOTE", "citizens.json: cities without a row: " + ", ".join(f"{k} {v}" for k, v in row_null.items())))
     return out

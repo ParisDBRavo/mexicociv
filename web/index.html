@@ -3,32 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>usaciv — the United States as a strategy game</title>
-  <meta name="description" content="The real United States drawn like a 4X strategy map: hex terrain, cities with yields, lenses and resources, all from public data.">
+  <title>mexicociv — Mexico as a strategy game</title>
+  <meta name="description" content="Real Mexico drawn like a 4X strategy map: hex terrain, 343 cities with USD yields, Indigenous Languages, Water Stress, 177 Pueblos Mágicos, wonders and resources, all from public Mexican data.">
   <meta name="theme-color" content="#131e2a">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='31' fill='%23120d06'/%3E%3Ccircle cx='32' cy='32' r='29' fill='%23c9a45c'/%3E%3Ccircle cx='32' cy='32' r='24' fill='%232a4d8f'/%3E%3Cpath fill='%23f8f0d8' d='M32 14l4.9 11.3 12.2 1.1-9.3 8.1 2.8 12-10.6-6.4-10.6 6.4 2.8-12-9.3-8.1 12.2-1.1z'/%3E%3C/svg%3E">
-  <!-- Social cards. Crawlers need absolute URLs: if you host your own copy, change https://karpathy.ai/usaciv/ to its address
-       (og:url, og:image, twitter:image, canonical). og-image.png is a 1200x630 render of the home view. -->
-  <link rel="canonical" href="https://karpathy.ai/usaciv/">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='31' fill='%23120d06'/%3E%3Ccircle cx='32' cy='32' r='29' fill='%23c9a45c'/%3E%3Ccircle cx='32' cy='32' r='24' fill='%23185a3a'/%3E%3Cpath fill='%23f8d778' d='M32 12l4.2 10.6 11.4-.8-7.4 8.6 5.8 9.8-10.8-3.5L32 48l-3.2-11.3-10.8 3.5 5.8-9.8-7.4-8.6 11.4.8z'/%3E%3Ccircle cx='32' cy='30' r='5.5' fill='%23c83e2b' stroke='%23f8f0d8' stroke-width='1.5'/%3E%3C/svg%3E">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="usaciv">
-  <meta property="og:title" content="The United States as a strategy-game map">
-  <meta property="og:description" content="The real U.S. economy drawn like a 4X strategy map: hex terrain, cities with yields, lenses and resources, all from public data (Census ACS, BEA, NOAA, USGS, EIA).">
-  <meta property="og:url" content="https://karpathy.ai/usaciv/">
-  <meta property="og:image" content="https://karpathy.ai/usaciv/og-image.png">
+  <meta property="og:site_name" content="mexicociv">
+  <meta property="og:title" content="Mexico as a 4X strategy-game map">
+  <meta property="og:description" content="Mexico's real geography, economy and culture drawn like a Civilization hex map from INEGI, CONEVAL, CONAGUA, Banxico, INAH, CONANP &amp; SECTUR open data.">
+  <meta property="og:image" content="og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Hex map of the contiguous United States with city banners, in the style of a strategy game">
+  <meta property="og:image:alt" content="Hex map of Mexico with city banners, in the style of a 4X strategy game">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="The United States as a strategy-game map">
-  <meta name="twitter:description" content="The real U.S. economy drawn like a 4X strategy map, from public data.">
-  <meta name="twitter:image" content="https://karpathy.ai/usaciv/og-image.png">
-  <meta name="twitter:image:alt" content="Hex map of the contiguous United States with city banners, in the style of a strategy game">
+  <meta name="twitter:title" content="Mexico as a 4X strategy-game map">
+  <meta name="twitter:description" content="Mexico's real geography, economy and culture drawn like a strategy map, from public data.">
+  <meta name="twitter:image" content="og-image.png">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <header id="topbar">
-    <div class="brand" title="United States"><span class="brand-emblem" aria-hidden="true">★</span><span class="brand-text">United States</span></div>
+    <div id="brand" class="brand" title="Mexico"><span class="brand-emblem" aria-hidden="true">☀</span><span class="brand-text">Mexico</span></div>
     <div id="yields" class="yields" aria-label="National yields"></div>
     <div class="spacer"></div>
     <div class="search" role="search">
@@ -39,13 +34,14 @@
     </div>
     <div id="turn" class="turn"></div>
     <div class="tb-buttons">
+      <button id="btn-lang" class="btn lang-btn" type="button" aria-label="Switch language between English and Español" title="Switch language / Cambiar idioma (EN / ES)"></button>
       <button id="btn-share" class="btn" aria-haspopup="dialog" aria-expanded="false" aria-label="Share this view" title="Share: copy a link or download an image"></button>
       <button id="btn-help" class="btn btn-icon" aria-label="Keyboard and mouse help" title="Help (?)"></button>
       <button id="btn-pedia" class="btn" aria-label="Open the Almanac" title="What every number means and where it comes from"></button>
     </div>
   </header>
 
-  <canvas id="map" role="img" aria-label="Hex map of the contiguous United States"></canvas>
+  <canvas id="map" role="img" aria-label="Hex map of Mexico"></canvas>
 
   <div id="tooltip" class="tooltip" hidden></div>
   <aside id="city-panel" class="panel" hidden role="region" aria-label="Details"></aside>
@@ -81,7 +77,7 @@
     <div class="help-card panel" role="dialog" aria-modal="true" aria-labelledby="help-title"></div>
   </div>
 
-  <div id="loading">Surveying the land…</div>
+  <div id="loading">Surveying the land… / Explorando el territorio…</div>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>

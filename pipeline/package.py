@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .core.paths import ROOT, WEB
 
-NAME = "usaciv"
+NAME = "mexicociv"
 DIST = ROOT / "dist"
 SITE = DIST / NAME
 SOURCE_ZIP = f"{NAME}-source.zip"

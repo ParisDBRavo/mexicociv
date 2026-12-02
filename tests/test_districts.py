@@ -182,11 +182,12 @@ class CheckTest(unittest.TestCase):
 class CapitalTest(unittest.TestCase):
     def test_state_capital_metros_only(self):
         h = D.holds_state_capital
-        self.assertTrue(h({"full": "Sacramento-Roseville-Folsom, CA Metro Area", "states": ["CA"]}))
-        self.assertTrue(h({"full": "Minneapolis-St. Paul-Bloomington, MN-WI Metro Area", "states": ["MN", "WI"]}))
-        self.assertFalse(h({"full": "Fresno, CA Metro Area", "states": ["CA"]}))
-        self.assertFalse(h({"full": "Columbia, MO Metro Area", "states": ["MO"]}))  # Columbia is SC's capital
-        self.assertFalse(h({"full": "Parkersburg-Vienna, WV Metro Area", "states": ["WV"]}))
+        self.assertTrue(h({"full": "Zona Metropolitana de Xalapa, VER", "states": ["VER"]}))
+        self.assertTrue(h({"full": "Zona Metropolitana de Monterrey, NL", "states": ["NL"]}))
+        self.assertTrue(h({"full": "Zona Metropolitana de Mérida, YUC", "states": ["YUC"]}))
+        self.assertFalse(h({"full": "Zona Metropolitana de Cancún, QROO", "states": ["QROO"]}))  # Chetumal is QROO's capital
+        self.assertFalse(h({"full": "Zona Metropolitana de La Laguna, COAH-DGO", "states": ["COAH", "DGO"]}))  # Saltillo / Durango
+        self.assertFalse(h({"full": "Victoria, GUA", "states": ["GUA"]}))  # Victoria is TAM's capital, Guanajuato is GUA's
 
     def test_seat_of_government_label(self):
         best = {"id": "government_plaza", "sub": "921", "sub_lq": 9.0, "lq": 2.0, "lower_bound": False,

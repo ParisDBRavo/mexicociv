@@ -12,6 +12,7 @@ import { parseHash, formatHash } from "./urlstate.js";
 import { icon } from "../ui/icon.js";
 import { hasIcon } from "../icons.js";
 import { esc } from "../format.js";
+import { tr } from "../i18n.js";
 
 // --- events ------------------------------------------------------------------------------------------------------
 
@@ -475,10 +476,11 @@ export function createMapToggles({ dock, after, area, hash, onChange }) {
     btn.hidden = !list.length;
     const nOn = list.filter(isOn).length;
     btn.classList.toggle("active", nOn > 0);
-    btn.setAttribute("aria-label", `Map layers (${nOn} of ${list.length} on)`);
-    btn.innerHTML = `${glyph("terrain", 15)}<span>Map</span>${nOn ? `<b class="ml-count">${nOn}</b>` : ""}`;
+    btn.title = tr("Map layers: Pueblos Mágicos, wonders, roads, rail, military & trade", "Capas del mapa: Pueblos Mágicos, maravillas, carreteras, trenes, fuerzas armadas y comercio");
+    btn.setAttribute("aria-label", `${tr("Map layers", "Capas del mapa")} (${nOn}/${list.length})`);
+    btn.innerHTML = `${glyph("terrain", 15)}<span>${tr("Map", "Mapa")}</span>${nOn ? `<b class="ml-count">${nOn}</b>` : ""}`;
     if (pop.hidden) return;
-    pop.innerHTML = `<div class="ml-head">Map layers</div>` + list.map((t) => {
+    pop.innerHTML = `<div class="ml-head">${tr("Map layers", "Capas del mapa")}</div>` + list.map((t) => {
       const on = isOn(t);
       return `<button type="button" class="ml-row${on ? " on" : ""}" role="menuitemcheckbox" aria-checked="${on}" data-toggle="${esc(t.id)}"
         ${t.title ? `title="${esc(t.title)}"` : ""}><span class="ml-ic">${glyph(t.icon, 16)}</span><span class="ml-lbl">${esc(t.label)}</span>

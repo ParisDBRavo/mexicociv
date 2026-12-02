@@ -713,12 +713,16 @@ def check_sources(r: Report, doc) -> set | None:
 
 def _interim(interim_dir: Path, name: str):
     p = interim_dir / f"{name}.json"
-    return json.loads(p.read_text()) if p.exists() else None
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
 def county_population(acs5: dict, geoids) -> dict[str, float]:
-    """ACS county population (B01003_001) for the given geoids, where known."""
-    geos = acs5.get("data", {}).get("geos", {})
+    """County/municipio population for the given geoids (ACS B01003_001 or INEGI Censo POBTOT)."""
+    data = acs5.get("data", {})
+    if "municipios" in data:
+        muns = data["municipios"]
+        return {g: float(muns[g]["POBTOT"]) for g in geoids if g in muns and is_num(muns[g].get("POBTOT"))}
+    geos = data.get("geos", {})
     out = {}
     for g in geoids:
         pop = geos.get("0500000US" + g, {}).get("B01003_001")
@@ -904,7 +908,7 @@ def _load(r: Report, web_dir: Path, name: str, required: bool):
         (r.fail if required else r.note)(f"{name}: missing" + ("" if required else " (optional, skipped)"))
         return None
     try:
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
     except ValueError as exc:
         r.fail(f"{name}: invalid JSON ({exc})")
         return None
@@ -993,16 +997,23 @@ def run(web_dir: Path = WEB_DATA, interim_dir: Path = INTERIM, quiet: bool = Fal
     wi = _interim(interim_dir, "_world")
     world_interim = wi.get("data") if wi else None
     acs5 = _interim(interim_dir, "acs_5yr")
+    mex_censo = None if acs5 else _interim(interim_dir, "inegi_censo")
     gaz = _interim(interim_dir, "census_gazetteer")
+    mex_bounds = None if gaz else _interim(interim_dir, "inegi_boundaries")
     geoids = [c.get("geoid") for c in ctx["counties"] if isinstance(c, dict)]
-    geoids = [g for g in geoids if isinstance(g, str) and g[:2] not in CONUS_EXCLUDE]
-    county_pop = county_population(acs5, geoids) if acs5 else {}
+    if acs5:
+        geoids = [g for g in geoids if isinstance(g, str) and g[:2] not in CONUS_EXCLUDE]
+    else:
+        geoids = [g for g in geoids if isinstance(g, str)]
+    pop_src = acs5 or mex_censo
+    county_pop = county_population(pop_src, geoids) if pop_src else {}
+    gaz_data = gaz.get("data") if gaz else ({"counties": mex_bounds.get("data", {}).get("gazetteer", {})} if mex_bounds else None)
     samples = world_interim.get("county_samples") if world_interim else None
     ratio = None
     if isinstance(docs["lenses.json"], dict):
         ratio = quality_density(r, ctx, docs["lenses.json"], samples, county_pop)
         quality_lens_nulls(r, ctx, docs["lenses.json"])
-    quality_counties(r, ctx, world_interim, county_pop, gaz.get("data") if gaz else None, ratio)
+    quality_counties(r, ctx, world_interim, county_pop, gaz_data, ratio)
     if isinstance(docs["cities.json"], list):
         cities = [c for c in docs["cities.json"] if isinstance(c, dict)]
         quality_cities(r, ctx, cities)

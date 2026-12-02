@@ -1,20 +1,13 @@
-// Static map layers for the map art, as factories over a model (model.js) and a switch state, so the app
-// (index.js) and the art gallery (web/dev/gallery.js) draw exactly the same thing.
-//
-//   makeLayers(model, on, {tips}) → [layer, …]   on = {roads, rail, hubs, military, wonders, trade} (booleans, read live)
-//
-// z slots (render/map.js Z): roads 55 and rail 56 (above rivers and borders, under city tiles), protected land 57 and
-// restricted ground 58 (hatching on hexes), ports & airports 65, forts 66, wonders 67 (above city tiles, under the fog),
-// name plates 68 (forts and wonders laid out together, clear of city banners and City View district plaques), trade
-// routes 85 (above resources, under state names). Everything is drawn into the cached static map; nothing animates.
+// Static map layers for the map art: roads, rail, protected CONANP land, restricted ranges, ports & airports,
+// SEDENA/SEMAR forts, Pueblos Mágicos, Wonders, name plates, and freight trade routes.
 import { drawRoads, drawRail, drawPort, drawAirport, drawTradeRoutes, hitRoute, ROAD_MIN_RPX } from "../../render/art/improvements.js";
-import { drawFort, drawRestricted, drawProtected, drawWonder, drawPlaque } from "../../render/art/sites.js";
+import { drawFort, drawRestricted, drawProtected, drawWonder, drawPueblo, drawPlaque } from "../../render/art/sites.js";
 import { visibleSites, siteSize, hitSites } from "./model.js";
 import { esc } from "../../format.js";
+import { tr, getLang } from "../../i18n.js";
 
 const inVp = (it, vp, padKm) => it.x > vp.x0 - padKm && it.x < vp.x1 + padKm && it.y > vp.y0 - padKm && it.y < vp.y1 + padKm;
 
-/** Draw a list of sites with their painter (world transform, sizes from css px). */
 function drawSites(ctx, vp, o, list, paint) {
   const s = vp.s;
   const pad = 90 / s;
@@ -29,16 +22,19 @@ function drawSites(ctx, vp, o, list, paint) {
 
 export function makeLayers(model, on, { tips = {}, app = null } = {}) {
   const m = model;
-  // A site moved off its city tile says so under its tooltip (the numbers are always the true site's).
   const moved = (it, html) => {
     if (!html || !it.nudged || typeof html !== "string") return html;
     const city = m.w.cityByCell.get(it.cell);
-    const where = city ? `${esc(city.name)}'s city hex` : "a city hex";
-    return `${html}<br><span class="muted">Drawn on the next hex so it stays visible; its true location falls in ${where}.</span>`;
+    const where = city
+      ? tr(`${esc(city.name)}'s city hex`, `el hexágono urbano de ${esc(city.name)}`)
+      : tr("a city hex", "un hexágono urbano");
+    return `${html}<br><span class="muted">${tr(
+      `Drawn on the adjacent hex so it stays visible; its true location falls in ${where}.`,
+      `Dibujado en el hexágono vecino para mantenerlo visible; su ubicación real cae en ${where}.`,
+    )}</span>`;
   };
-  const ver = () => `v${m.version}`;
+  const ver = () => `v${m.version}|${getLang()}`;
   const grid = () => m.w.grid;
-  // While a lens colours the map, roads and rail fade so the data stays readable.
   const lensAlpha = (o) => (o.lens ? 0.55 : 1);
 
   const roads = {
@@ -64,7 +60,7 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
     visible: () => !!on.wonders && m.parks.length > 0,
     sig: ver,
     draw(ctx, vp, w, o) {
-      if (o.lens) return; // a lens owns the hex colours
+      if (o.lens) return;
       drawProtected(ctx, m.parks, vp, o);
     },
   };
@@ -75,17 +71,16 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
     draw(ctx, vp, w, o) {
       drawRestricted(ctx, m.ranges, vp, o);
     },
-    hit(x, y, Rpx) {
+    hit(x, y) {
       const cell = grid().cellAt(x, y);
       if (cell < 0) return null;
-      // forts on top get their own hit first (higher z); here, the range whose hexes hold the pointer
       for (const r of m.ranges) if (r.cells.has(cell)) return { kind: "range", data: r.range };
       return null;
     },
     tooltip: (it) => tips.range?.(it.data, m) ?? null,
   };
   const hubs = {
-    id: "hubs", z: 65, minRpx: 10,
+    id: "hubs", z: 65, minRpx: 9,
     visible: () => !!on.hubs && (m.ports.length > 0 || m.airports.length > 0),
     sig: ver,
     list: (Rpx) => visibleSites(m, "hubs", [...m.ports, ...m.airports], Rpx),
@@ -112,6 +107,20 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
     warm(ctx, vp, w, o) { forts.draw(ctx, vp, w, o); },
     hit: (x, y, Rpx) => hitSites(forts.list(Rpx), x, y, Rpx, grid()),
     tooltip: (it) => moved(it, tips.fort?.(it.data, m) ?? null),
+  };
+  const pueblos = {
+    id: "pueblos", z: 66.5, minRpx: 4.8,
+    visible: () => !!on.pueblos && m.pueblos.length > 0,
+    sig: ver,
+    list: (Rpx) => visibleSites(m, "pueblos", m.pueblos, Rpx),
+    draw(ctx, vp, w, o) {
+      drawSites(ctx, vp, o, pueblos.list(o.Rpx), (it, size) => {
+        drawPueblo(ctx, it.x, it.y, size, { pioneer: it.pioneer, variant: it.variant });
+      });
+    },
+    warm(ctx, vp, w, o) { pueblos.draw(ctx, vp, w, o); },
+    hit: (x, y, Rpx) => hitSites(pueblos.list(Rpx), x, y, Rpx, grid()),
+    tooltip: (it) => moved(it, tips.pueblo?.(it.data, m) ?? null),
   };
   const wonders = {
     id: "wonders", z: 67, minRpx: 2.4,
@@ -141,9 +150,6 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
     tooltip: (it) => tips.route?.(it.data, m) ?? null,
   };
 
-  // Name plates under the forts (major ones, close in) and wonders, laid out together in one pass (wonders first, by
-  // rank), so no two overlap; each keeps clear of where city banners stand and, in the City View, of the hexes that
-  // hold a district plaque.
   const cvKey = () => {
     const cv = app?.cityView;
     const city = cv?.city;
@@ -152,19 +158,18 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
     return `${city.id}:${(mm?.placed || []).length}:${(mm?.inCity || []).length}`;
   };
   const plates = {
-    id: "plates", z: 68, minRpx: 30,
-    visible: () => (!!on.wonders && m.wonders.length > 0) || (!!on.military && m.installations.length > 0),
-    sig: () => `v${m.version}|${on.wonders ? 1 : 0}${on.military ? 1 : 0}|${cvKey()}`,
+    id: "plates", z: 68, minRpx: 28,
+    visible: () => (!!on.wonders && m.wonders.length > 0) || (!!on.pueblos && m.pueblos.length > 0) || (!!on.military && m.installations.length > 0),
+    sig: () => `v${m.version}|${on.wonders ? 1 : 0}${on.pueblos ? 1 : 0}${on.military ? 1 : 0}|${cvKey()}`,
     draw(ctx, vp, w, o) {
       const list = [];
       if (on.wonders) list.push(...wonders.list(o.Rpx));
+      if (on.pueblos && o.Rpx >= 40) list.push(...pueblos.list(o.Rpx));
       if (on.military && o.Rpx >= 60) list.push(...forts.list(o.Rpx).filter((it) => it.tier === "major"));
       if (list.length) plaques(ctx, vp, o, list);
     },
   };
 
-  // Screen rects (css px) where banner plates stand: a box above each sizeable city tile. Banners are drawn over the
-  // static map every frame and depend on hover, so this is a conservative stand-in rather than their exact boxes.
   function bannerRects(o, vp) {
     const out = [];
     const floor = o.Rpx < 40 ? 1e5 : o.Rpx < 70 ? 4e4 : 0;
@@ -189,13 +194,10 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
     return out;
   }
 
-  // Name plates under the sites (screen space), skipping any that would overlap one already placed or a banner.
   function plaques(ctx, vp, o, list) {
     o.screen();
     const busy = districtCells();
     const placed = bannerRects(o, vp);
-    // In the City View, the open metro's hexes carry district plaques, yield chips and site labels (drawn over the
-    // map each frame), so no fort or wonder plate may stand on them: the dock lists those sites instead.
     const mm = app?.cityView?.city ? app.cityView.model : null;
     for (const t of mm?.tiles || []) {
       if (t?.x == null || t?.y == null) continue;
@@ -211,7 +213,7 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
       const size = siteSize(it, o.Rpx);
       const text = it.data.short || it.data.name || "";
       if (!text) continue;
-      const kind = it.kind === "fort" ? "fort" : it.wkind;
+      const kind = it.kind === "fort" ? "fort" : it.kind === "pueblo" ? "pueblo" : it.wkind;
       const y = sy + size * 0.42;
       const box = drawPlaque(ctx, text, sx, y, { kind, scale, measureOnly: true });
       if (placed.some((p) => box[0] < p[2] && p[0] < box[2] && box[1] < p[3] && p[1] < box[3])) continue;
@@ -221,5 +223,5 @@ export function makeLayers(model, on, { tips = {}, app = null } = {}) {
     o.world();
   }
 
-  return [roads, rail, protectedLand, restricted, hubs, forts, wonders, plates, trade];
+  return [roads, rail, protectedLand, restricted, hubs, forts, pueblos, wonders, plates, trade];
 }

@@ -1,8 +1,9 @@
 """Small, dependency-free geometry helpers.
 
-Everything on the map lives in "map km": an Albers equal-area projection of the
-contiguous US, shifted so the top-left of the map is (0, 0) and y points *down*
-(like screen coordinates). Both the hex grid and the browser use this space.
+Everything on the map lives in "map km": an Albers equal-area projection of
+Mexico (INEGI standard parallels 17.5°N and 29.5°N, central meridian 102°W),
+shifted so the top-left of the map is (0, 0) and y points *down* (like screen
+coordinates). Both the hex grid and the browser use this space.
 """
 
 from __future__ import annotations
@@ -16,11 +17,17 @@ from typing import IO, Iterable, Iterator
 
 R_EARTH_KM = 6371.0088
 
+# Official INEGI conic parameters covering Mexico (14.5°N..32.7°N, 118.4°W..86.7°W).
+MEX_LAT1 = 17.5
+MEX_LAT2 = 29.5
+MEX_LAT0 = 24.0
+MEX_LON0 = -102.0
+
 
 class Albers:
-    """Albers equal-area conic, standard USGS parameters for the lower 48."""
+    """Albers equal-area conic, INEGI standard parallels for Mexico."""
 
-    def __init__(self, lat1=29.5, lat2=45.5, lat0=37.5, lon0=-96.0):
+    def __init__(self, lat1=MEX_LAT1, lat2=MEX_LAT2, lat0=MEX_LAT0, lon0=MEX_LON0):
         p1, p2, p0 = map(math.radians, (lat1, lat2, lat0))
         self.lon0 = math.radians(lon0)
         self.n = (math.sin(p1) + math.sin(p2)) / 2
@@ -82,9 +89,13 @@ class MapProjection:
     min_x: float
     max_y: float
     margin: float
+    lat1: float = MEX_LAT1
+    lat2: float = MEX_LAT2
+    lat0: float = MEX_LAT0
+    lon0: float = MEX_LON0
 
     def __post_init__(self):
-        self._albers = Albers()
+        self._albers = Albers(self.lat1, self.lat2, self.lat0, self.lon0)
 
     def __call__(self, lon: float, lat: float) -> tuple[float, float]:
         x, y = self._albers(lon, lat)
@@ -95,7 +106,27 @@ class MapProjection:
         return self._albers.inverse(x + self.min_x - self.margin, self.max_y + self.margin - y)
 
     def to_dict(self) -> dict:
-        return {"min_x": self.min_x, "max_y": self.max_y, "margin": self.margin}
+        return {
+            "min_x": self.min_x,
+            "max_y": self.max_y,
+            "margin": self.margin,
+            "lat1": MEX_LAT1,
+            "lat2": MEX_LAT2,
+            "lat0": MEX_LAT0,
+            "lon0": MEX_LON0,
+        }
+
+
+def ring_area_km2(ring: list[tuple[float, float]]) -> float:
+    """Signed shoelace area of a projected ring (km²)."""
+    if len(ring) < 3:
+        return 0.0
+    area = 0.0
+    j = len(ring) - 1
+    for i in range(len(ring)):
+        area += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1]
+        j = i
+    return 0.5 * area
 
 
 def ring_contains(ring: list[tuple[float, float]], x: float, y: float) -> bool:

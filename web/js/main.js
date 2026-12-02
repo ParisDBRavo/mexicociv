@@ -19,6 +19,7 @@ import { resourceFilterSig, layerActive, layerError, Z as LAYER_Z } from "./rend
 import { installExtensions } from "./ext/index.js";
 import { initShare } from "./app/share.js";
 import { initHelp } from "./app/help.js";
+import { getLang, isEs, setLang, toggleLang, onLangChange, localizeData, tr } from "./i18n.js";
 
 const { drawStatic, drawOverlay, OCEAN_BG } = mapRender;
 
@@ -35,7 +36,7 @@ async function loadJSON(name, optional = false) {
 
 // Optional data files (docs/DATA_CONTRACTS.md). Small map-layer files are fetched right after the first frame; the
 // others only when something asks for them (app.loadData(name)). A missing file (404) loads as null.
-const EAGER_DATA = ["infrastructure", "military", "wonders", "trade"];
+const EAGER_DATA = ["infrastructure", "military", "wonders", "pueblos", "trade"];
 const DATA_NAME = /^[a-z0-9_-]+$/;
 
 // render/snapshot.js draws a whole view into any canvas; optional, with a local fallback.
@@ -56,6 +57,7 @@ async function main() {
   ]);
   const lensFile = lenses && Array.isArray(lenses.lenses) ? lenses : { vintage: "", groups: [], lenses: [] };
   const w = prepareWorld(world, cities, { resources });
+  localizeData({ nation, lenses: lensFile, resources, w });
   const state = {
     cities, lens: null, band: null, hoverCell: -1, selectedCity: null, selectedState: null, showResources: !!w.resources,
     highlight: null, // {cells?, cities?, states?, resources?, dimOthers?, color?} (render/overlays.js)
@@ -533,9 +535,9 @@ async function main() {
   const stateName = (idx) => states?.[idx]?.name || w.raw.states[idx]?.name || "State";
 
   function describeCanvas() {
-    const parts = ["Hex map of the contiguous United States", state.lens ? `coloured by the ${state.lens.name} lens` : "showing terrain"];
-    if (state.selectedCity) parts.push(`${state.selectedCity.name} selected`);
-    else if (state.selectedState != null) parts.push(`${stateName(state.selectedState)} selected`);
+    const parts = [tr("Hex map of Mexico", "Mapa hexagonal de México"), state.lens ? `${state.lens.name}` : tr("showing terrain", "mostrando terreno")];
+    if (state.selectedCity) parts.push(`${state.selectedCity.name}`);
+    else if (state.selectedState != null) parts.push(`${stateName(state.selectedState)}`);
     canvas.setAttribute("aria-label", parts.join(", "));
   }
 
@@ -654,18 +656,41 @@ async function main() {
     },
   });
 
-  // --- top bar, search, share, help ------------------------------------------------------------------------------
+  // --- top bar, language toggle, search, share, help -------------------------------------------------------------
   const setBtn = (id, html) => {
     const b = document.getElementById(id);
     if (b) b.innerHTML = html;
     return b;
   };
-  setBtn("btn-share", `${icon("share", "🔗", { size: 15 })}<span class="lbl">Share</span>`);
-  setBtn("btn-help", icon("help", "?", { size: 15 }));
-  setBtn("btn-pedia", `${icon("pedia", "📖", { size: 16 })}<span class="lbl">Almanac</span>`);
+  function syncChromeLang() {
+    const es = isEs();
+    setBtn("btn-lang", `<span class="lp${!es ? " on" : ""}">EN</span><span class="sep">|</span><span class="lp${es ? " on" : ""}">ES</span>`);
+    setBtn("btn-share", `${icon("share", "🔗", { size: 15 })}<span class="lbl">${tr("Share", "Compartir")}</span>`);
+    setBtn("btn-help", icon("help", "?", { size: 15 }));
+    setBtn("btn-pedia", `${icon("pedia", "📖", { size: 16 })}<span class="lbl">${tr("Almanac", "Almanaque")}</span>`);
+    const sinp = document.getElementById("search-input");
+    if (sinp) {
+      sinp.placeholder = tr("Search cities & states", "Buscar ciudades y estados");
+      sinp.setAttribute("aria-label", tr("Search cities and states (/ or Ctrl K)", "Buscar ciudades y estados (/ o Ctrl K)"));
+    }
+    const advLbl = document.querySelector("#btn-advisors .lbl");
+    if (advLbl) advLbl.textContent = tr("Advisors", "Consejeros");
+  }
+  syncChromeLang();
+  const langBtn = document.getElementById("btn-lang");
+  if (langBtn) {
+    langBtn.onclick = () => {
+      const next = toggleLang();
+      toast(next === "es" ? "Idioma cambiado a Español" : "Language switched to English");
+    };
+  }
+  url.register("lang", {
+    get: () => (isEs() ? "es" : null),
+    set: (v) => setLang(v === "es" ? "es" : "en"),
+  });
   const searchIc = document.querySelector(".search-ic");
   if (searchIc) searchIc.innerHTML = icon("search", "🔍", { size: 14 });
-  document.querySelector(".search-kbd")?.setAttribute("title", "Press / or Ctrl K to search");
+  document.querySelector(".search-kbd")?.setAttribute("title", tr("Press / or Ctrl K to search", "Pulsa / o Ctrl K para buscar"));
 
   const search = initSearch({
     cities,
@@ -786,7 +811,7 @@ async function main() {
     beforeCopy: () => url.flush(),
     fileName: () => {
       const sel = shareInfo().selection;
-      return `united-states-${state.lens?.id || "terrain"}${sel ? "-" + slug(sel.name) : ""}.png`;
+      return `mexico-${state.lens?.id || "terrain"}${sel ? "-" + slug(sel.name) : ""}.png`;
     },
     onToast: toast,
   });
@@ -819,7 +844,7 @@ async function main() {
   const resBtn = document.getElementById("btn-res");
   if (resBtn) {
     resBtn.hidden = !w.resources;
-    resBtn.innerHTML = `${icon("resources", "⛏️", { size: 15 })}<span>Resources</span>`;
+    resBtn.innerHTML = `${icon("resources", "⛏️", { size: 15 })}<span>${tr("Resources", "Recursos")}</span>`;
     const sync = () => {
       resBtn.classList.toggle("active", state.showResources);
       resBtn.setAttribute("aria-pressed", String(state.showResources));
@@ -838,7 +863,7 @@ async function main() {
       const on = !document.body.classList.contains("minimap-on");
       document.body.classList.toggle("minimap-on", on);
       mmBtn.setAttribute("aria-pressed", String(on));
-      mmBtn.setAttribute("aria-label", on ? "Hide the minimap" : "Show the minimap");
+      mmBtn.setAttribute("aria-label", on ? tr("Hide the minimap", "Ocultar minimapa") : tr("Show the minimap", "Mostrar minimapa"));
       minimap.draw();
     };
   }
@@ -852,6 +877,27 @@ async function main() {
   ui.addMapToggle = mapToggles.add;
   ui.mapToggles = mapToggles.list;
   ui.setMapToggle = mapToggles.set;
+
+  onLangChange((lang) => {
+    localizeData({ nation, lenses: lensFile, resources, w });
+    syncChromeLang();
+    renderTopbar(nation);
+    if (resBtn) resBtn.innerHTML = `${icon("resources", "⛏️", { size: 15 })}<span>${tr("Resources", "Recursos")}</span>`;
+    dock.render(state.lens, state.band);
+    mapToggles.refresh();
+    reports.clearCache();
+    pedia.refresh();
+    help.refresh?.();
+    if (!modes.mode) {
+      if (state.selectedCity) app.panels.city(state.selectedCity, panelCtx());
+      else if (state.selectedState != null) app.panels.state(state.selectedState, panelCtx());
+    }
+    describeCanvas();
+    cache.key = null;
+    events.emit("lang", lang);
+    url.schedule();
+    requestDraw();
+  });
 
   // --- input -----------------------------------------------------------------------------------------------------
   const hitCity = (mx, my) => hits.find((h) => mx >= h.x && mx <= h.x + h.w && my >= h.y && my <= h.y + h.h)?.city;

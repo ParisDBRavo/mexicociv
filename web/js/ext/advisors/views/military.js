@@ -1,5 +1,5 @@
-// Military advisor ("General"): DoD installations and ranges (MIRTA), troops by state (DMDC), defense dollars by state
-// (OLDCC), garrison metros, and veterans and armed-forces residents by county (ACS, counties.json).
+// Military advisor ("General"): SEDENA & SEMAR installations and ranges, personnel by state, defense dollars by state,
+// garrison metros, and security/armed-forces residents by municipality (INEGI Censo, counties.json).
 import { esc, fin, el as mk } from "../core/util.js";
 import { int, pct, money, count3, dollars } from "../core/fmt.js";
 import { stackedBars, sizeLegend, swatchLegend } from "../core/charts.js";
@@ -8,6 +8,7 @@ import { section, tiles, chips, segmented, mapPicker, sourcesHtml } from "../cor
 import { rowsHighlight, extendData } from "../core/data.js";
 import { countyLens, stateLens } from "../core/lenses.js";
 import { frameBox, focusPoint } from "../core/frame.js";
+import { tr } from "../../../i18n.js";
 
 // Original colours per component (branch hues; reserve = lighter, Guard = gold tones).
 const COMP_COLOR = {
@@ -59,21 +60,21 @@ export async function mount(ctx) {
   // --- headline -------------------------------------------------------------------------------------------------
   const P = nat.personnel || {}, S = nat.spending || {};
   el.insertAdjacentHTML("beforeend", tiles([
-    { label: "Active duty", value: count3(P.active?.total), sub: `+ ${count3(P.guard_reserve?.total)} Guard & Reserve`, color: "#a9c3d6" },
-    { label: "Defense spending", value: money(S.total), sub: `${pct(S.pct_gdp)} of GDP · ${esc(vint.spending || "")}` },
-    { label: "Veterans", value: count3(nat.veterans), sub: "civilians 18+ (ACS)" },
-  ]) + `<p class="adv-callout">No headcount is published for individual bases, so the map sizes them by the land inside their boundary. Troop numbers below are by state.</p>`);
+    { label: tr("Active duty", "Fuerza activa"), value: count3(P.active?.total), sub: `+ ${count3(P.guard_reserve?.total)} Guardia Nacional`, color: "#a9c3d6" },
+    { label: tr("Defense spending", "Gasto en defensa"), value: money(S.total), sub: `${pct(S.pct_gdp)} of GDP · ${esc(vint.spending || "")}` },
+    { label: tr("Security personnel", "Personal de seguridad"), value: count3(nat.veterans), sub: "adults 18+ (INEGI)" },
+  ]) + `<p class="adv-callout">Installations are SEDENA military regions/zones, FAM air bases, and SEMAR naval regions/sectors, sized by area inside their perimeter. Personnel and spending below are by state.</p>`);
 
   // --- map colour -----------------------------------------------------------------------------------------------
   const mapRow = mk("div", "adv-sec adv-mapsec");
   el.appendChild(mapRow);
   const afLens = () => countyLens(data, "armed_forces_pct", {
     name: "Armed forces residents", emoji: "🎖️", ramp: STEEL_RAMP,
-    description: "Active-duty service members among residents aged 16+, by county, counted where they live (ACS 5-year B23025). Each hex takes the county at its centre.",
+    description: "Active-duty armed forces and security personnel among residents aged 16+, by municipality (INEGI Censo / DataMéxico).",
   });
   const perResLens = () => stateLens(data, "def-per-resident", (abbr) => mil.states?.[abbr]?.spending?.per_resident ?? null, {
-    name: "Defense $ per resident", emoji: "💵", format: "usd", unit: "$ per resident", ramp: SPEND_RAMP, source: "oldcc_spending",
-    description: `Defense contracts, grants and payroll per resident, by state (${vint.spending || "OLDCC"}). Contracts follow the place of performance.`,
+    name: "Defense $ per resident", emoji: "💵", format: "usd", unit: "$ per resident", ramp: SPEND_RAMP, source: "military_disasters",
+    description: `Defense & security budget allocation per resident, by state (${vint.spending || "SHCP PEF"}).`,
   });
   mapPicker(ctx, mapRow, {
     value: "terrain",
@@ -87,8 +88,8 @@ export async function mount(ctx) {
 
   // --- installations --------------------------------------------------------------------------------------------
   const iBody = section(el, {
-    title: "Installations", kicker: esc(vint.installations || "DoD MIRTA"),
-    note: `Every active DoD site in the lower 48: circle area follows the land inside its boundary (capped at ${int(AREA_CAP)} km²; sites without a boundary are dots). ${esc(mil.rules?.tier || "")}`,
+    title: tr("Installations", "Instalaciones"), kicker: esc(vint.installations || "SEDENA & SEMAR"),
+    note: `Major SEDENA military regions/zones, FAM air bases, and SEMAR naval sectors in Mexico: circle area follows the land inside its boundary (capped at ${int(AREA_CAP)} km²). ${esc(mil.rules?.tier || "")}`,
   });
   const counts = new Map();
   for (const it of insts) counts.set(it.component, (counts.get(it.component) || 0) + 1);
@@ -121,7 +122,7 @@ export async function mount(ctx) {
   legend.innerHTML = sizeLegend([100, 1000, AREA_CAP], (v) => 14 * Math.sqrt(v / AREA_CAP), (v) => `${int(v)} km²`, "Circle area = land inside the boundary");
   iBody.appendChild(legend);
   const instTable = createTable(iBody, {
-    caption: "DoD installations", search: "Search installations, states", rank: true, maxHeight: 280,
+    caption: "SEDENA & SEMAR installations", search: "Search installations, states", rank: true, maxHeight: 280,
     searchText: (r) => `${r.name} ${r.state} ${compById.get(r.component)?.name || ""}`,
     columns: [
       { key: "name", label: "Installation", align: "l", width: "minmax(0,1.9fr)", value: (r) => r.name, html: (r) => `<i class="dot" style="background:${esc(compById.get(r.component)?.color || "#999")}"></i>${esc(r.name)}${r.joint ? ` <span class="sub">joint</span>` : ""}`, tip: (r) => `${r.name} · ${compById.get(r.component)?.name || r.component}${r.status !== "act" ? ` · ${STATUS[r.status] || r.status}` : ""}` },
@@ -147,8 +148,8 @@ export async function mount(ctx) {
 
   // --- by state -------------------------------------------------------------------------------------------------
   const sBody = section(el, {
-    title: "Troops and dollars by state",
-    note: `Personnel by duty state (${esc(vint.personnel || "DMDC")}); spending by place of performance (${esc(vint.spending || "OLDCC")}). Click a state to see its detail and filter the bases to it.`,
+    title: tr("Troops and dollars by state", "Efectivos y gasto por estado"),
+    note: `Personnel by state (${esc(vint.personnel || "SEDENA / SEMAR")}); defense budget allocation (${esc(vint.spending || "SHCP PEF")}). Click a state to see its detail and filter the bases to it.`,
   });
   const sCtl = mk("div", "adv-row");
   sBody.appendChild(sCtl);
@@ -217,14 +218,14 @@ export async function mount(ctx) {
     detail.innerHTML = `<div class="adv-card-detail">
       <h4 class="adv-h4">${esc(stateName(abbr))}</h4>
       ${tiles([
-        { label: "Active duty", value: p ? int(p.active?.total) : "–", sub: p ? `${int(p.guard_reserve?.total)} Guard & Reserve` : "no DMDC figure" },
-        { label: "Defense $", value: sp ? money(sp.total) : "–", sub: sp ? `${pct(sp.pct_gdp)} of GDP · ${dollars(sp.per_resident)}/resident` : "no OLDCC figure" },
-        { label: "Installations", value: int(nInst), sub: "MIRTA sites filed here" },
+        { label: "Active duty", value: p ? int(p.active?.total) : "–", sub: p ? `${int(p.guard_reserve?.total)} Guardia Nacional` : "no figure" },
+        { label: "Defense $", value: sp ? money(sp.total) : "–", sub: sp ? `${pct(sp.pct_gdp)} of GDP · ${dollars(sp.per_resident)}/resident` : "no SHCP figure" },
+        { label: "Installations", value: int(nInst), sub: "SEDENA/SEMAR sites" },
       ])}
-      ${p ? `<p class="adv-note"><b>Active duty by service:</b> ${branch.filter(([, v]) => fin(v) && v > 0).map(([k, v]) => `${esc(k)} ${int(v)}`).join(" · ")}. DoD civilians: ${int(p.civilian?.total)}.</p>` : ""}
-      ${sp ? `<p class="adv-note"><b>Where the money goes:</b> contracts ${money(sp.contracts)}, payroll ${money(sp.payroll)}, grants ${money(sp.grants)}.</p>` : ""}
-      ${sp?.top_vendors?.length ? `<p class="adv-note"><b>Top contractors:</b> ${sp.top_vendors.map((v) => `${esc(v.name)} ${money(v.contracts)}`).join(" · ")}</p>` : ""}
-      ${sp?.top_counties?.length ? `<h4 class="adv-h4">Contract dollars by county</h4><div class="adv-chiplist">${sp.top_counties.map((c, i) => `<button type="button" class="adv-mini" data-county="${i}"${c.county ? "" : " disabled title=\"Not a county on the map (old Connecticut counties, Alaska, Hawaii)\""}>${esc(c.name)} <b>${money(c.contracts)}</b></button>`).join("")}</div>` : ""}
+      ${p ? `<p class="adv-note"><b>Active duty by service:</b> ${branch.filter(([, v]) => fin(v) && v > 0).map(([k, v]) => `${esc(k)} ${int(v)}`).join(" · ")}. Civilian staff: ${int(p.civilian?.total)}.</p>` : ""}
+      ${sp ? `<p class="adv-note"><b>Where the money goes:</b> operations & procurement ${money(sp.contracts)}, payroll ${money(sp.payroll)}, infrastructure ${money(sp.grants)}.</p>` : ""}
+      ${sp?.top_vendors?.length ? `<p class="adv-note"><b>Programs & branches:</b> ${sp.top_vendors.map((v) => `${esc(v.name)} ${money(v.contracts)}`).join(" · ")}</p>` : ""}
+      ${sp?.top_counties?.length ? `<h4 class="adv-h4">Allocations by municipality</h4><div class="adv-chiplist">${sp.top_counties.map((c, i) => `<button type="button" class="adv-mini" data-county="${i}"${c.county ? "" : " disabled title=\"Not mapped\""}>${esc(c.name)} <b>${money(c.contracts)}</b></button>`).join("")}</div>` : ""}
     </div>`;
     detail.querySelectorAll("[data-county]").forEach((b) => {
       const c = sp.top_counties[+b.dataset.county];
@@ -274,38 +275,36 @@ export async function mount(ctx) {
 
   // --- veterans -------------------------------------------------------------------------------------------------
   const vBody = section(el, {
-    title: "Veterans and troops at home",
-    note: `Civilian veterans 18+ and active-duty residents 16+, counted where they live (${esc(vint.acs || data.countyVintage)}). State and metro shares are summed counts ÷ summed bases of their counties.`,
+    title: tr("Security personnel and armed forces", "Personal de seguridad y fuerzas armadas"),
+    note: `Armed forces and public security personnel counted where they live (${esc(vint.acs || data.countyVintage)}). State and metro shares are summed counts ÷ summed bases of their municipalities.`,
   });
   let vLevel = "states";
   const vCtl = mk("div", "adv-row");
   vBody.appendChild(vCtl);
   segmented(vCtl, {
     label: "Places", value: vLevel,
-    options: [{ value: "states", label: "States" }, { value: "metros", label: "Metros" }, ...(counties ? [{ value: "counties", label: "Counties" }] : [])],
+    options: [{ value: "states", label: "States" }, { value: "metros", label: "Metros" }, ...(counties ? [{ value: "counties", label: tr("Municipalities", "Municipios") }] : [])],
     onChange: (v) => { vLevel = v; vTable.setRows(vRows()); },
   });
   const vRows = () => data.levels[vLevel].rows.filter((r) => fin(r.v.veterans_pct) && (vLevel !== "counties" || (r.v.population || 0) >= 10000));
   const vTable = createTable(vBody, {
-    caption: "Veterans and armed forces", rank: true, maxHeight: 260, search: "Search places",
+    caption: "Security & armed forces", rank: true, maxHeight: 260, search: "Search places",
     columns: [
       { key: "name", label: "Place", align: "l", width: "minmax(0,1.7fr)", value: (r) => r.name, html: (r) => `${esc(r.name)}${r.level !== "states" && r.sub ? ` <span class="sub">${esc(r.sub)}</span>` : ""}` },
-      { key: "veterans", label: "Veterans", value: (r) => r.v.veterans, text: (r) => count3(r.v.veterans) },
-      { key: "veterans_pct", label: "Share", value: (r) => r.v.veterans_pct, text: (r) => pct(r.v.veterans_pct), bar: { max: 0.2, color: "rgba(135,150,171,.35)" }, title: "Veterans among civilians 18+" },
+      { key: "veterans", label: "Personnel", value: (r) => r.v.veterans, text: (r) => count3(r.v.veterans) },
+      { key: "veterans_pct", label: "Share", value: (r) => r.v.veterans_pct, text: (r) => pct(r.v.veterans_pct), bar: { max: 0.2, color: "rgba(135,150,171,.35)" }, title: "Defense & security personnel among adults 18+" },
       { key: "armed_forces_pct", label: "In uniform", value: (r) => r.v.armed_forces_pct, text: (r) => pct(r.v.armed_forces_pct), title: "Active duty among residents 16+" },
     ],
     rows: vRows(), sort: { key: "veterans_pct", dir: "desc" },
     onHover: (r) => link.hover(r ? rowsHighlight(data.levels[vLevel], [r]) : null),
     onClick: (r) => data.levels[vLevel].focus(r),
   });
-  vBody.insertAdjacentHTML("beforeend", `<p class="adv-note">Counties of 10,000+ people only (small-county estimates are noisy).</p>`);
+  vBody.insertAdjacentHTML("beforeend", `<p class="adv-note">Municipalities of 10,000+ people only (small-municipality shares are noisy).</p>`);
 
-  el.insertAdjacentHTML("beforeend", sourcesHtml(data, mil.sources || ["mirta", "dmdc_personnel", "oldcc_spending", "acs_5yr"], [
+  el.insertAdjacentHTML("beforeend", sourcesHtml(data, mil.sources || ["military_disasters", "inegi_censo"], [
     esc(mil.caveats || ""),
-    `Personnel are ${esc(vint.personnel || "DMDC")}; spending is ${esc(vint.spending || "OLDCC")}, the newest edition published. They are different years.`,
-    "Installation tiers come from boundary area and component, never headcount: a 'major' range can have few people, a small headquarters many.",
-    "MIRTA files a few sites under an odd state (the Utah Test and Training Range is filed as Nevada): the table keeps MIRTA's state; ranges use the state holding most of their hexes.",
-    "Alaska, Hawaii and Puerto Rico are in the state charts but not on the map.",
+    `Personnel are ${esc(vint.personnel || "SEDENA & SEMAR")}; budget figures are ${esc(vint.spending || "SHCP PEF")} in current US dollars.`,
+    "Installation tiers come from perimeter area and strategic command role (Military Region HQ, Naval Region HQ, Major Air Base).",
   ].filter(Boolean)));
 
   // --- map ------------------------------------------------------------------------------------------------------

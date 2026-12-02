@@ -1,4 +1,4 @@
-"""Population growth (pipeline/build/growth.py), the PEP source, and the sources' --offline fetch."""
+"""Population growth (pipeline/build/growth.py) and offline source caching."""
 
 import tempfile
 import unittest
@@ -7,8 +7,7 @@ from unittest import mock
 
 from pipeline.build import growth
 from pipeline.core import fetch
-from pipeline.sources.acs import AcsMetro1Yr
-from pipeline.sources.pep import PepPopulation
+from pipeline.sources.pueblos_magicos import PueblosMagicos
 
 YEARS = [2020, 2021, 2022, 2023, 2024, 2025]
 # Chicago-Naperville-Elgin (16980), PEP vintage 2025. On the 2023 borders (Kenosha County, WI,
@@ -95,70 +94,35 @@ class SourceTestCase(unittest.TestCase):
         f.write_bytes(text.encode(encoding))
 
 
-class PepSourceTest(SourceTestCase):
-    def setUp(self):
-        super().setUp()
-        cols = ",".join(f"POPESTIMATE{y}" for y in YEARS)
-        states = [f"SUMLEV,REGION,DIVISION,STATE,NAME,ESTIMATESBASE2020,{cols},NPOPCHG_2020",
-                  "010,0,0,00,United States,1," + ",".join(str(v) for v in PEP["nation"]) + ",0",
-                  "020,1,0,00,Northeast Region,1,1,1,1,1,1,1,0"]
-        states += [f"040,1,1,{i:02d},State {i},1,{1000 + i},{1100 + i},1,1,1,{1200 + i},0" for i in range(1, 57)]
-        cbsa = [f"CBSA,MDIV,STCOU,NAME,LSAD,ESTIMATESBASE2020,{cols},NPOPCHG2020",
-                '16980,,,"Chicago-Naperville-Elgin, IL-IN",Metropolitan Statistical Area,1,'
-                + ",".join(str(v) for v in PEP["cbsa"]["16980"]["pop"]) + ",0",
-                '16980,16984,,"Chicago-Naperville-Schaumburg, IL",Metropolitan Division,1,1,1,1,1,1,1,0',
-                '16980,16984,17031,"Cook County, IL",County or equivalent,1,1,1,1,1,1,1,0',
-                '16980,29414,18089,"Lake County, IN",County or equivalent,1,1,1,1,1,1,1,0',
-                '15860,,,"Cañon City, CO",Micropolitan Statistical Area,1,1,2,3,4,5,6,0',
-                '15860,,08043,"Fremont County, CO",County or equivalent,1,1,2,3,4,5,6,0']
-        cbsa += [f'{20000 + i},,,"Area {i}, TX",Micropolitan Statistical Area,1,1,1,1,1,1,1,0' for i in range(900)]
-        self.put("pep_population/2025/NST-EST2025-ALLDATA.csv", "\n".join(states) + "\n")
-        self.put("pep_population/2025/cbsa-est2025-alldata.csv", "\n".join(cbsa) + "\n", "latin-1")
-        self.src = PepPopulation()
-
-    def test_process(self):
-        out = self.src.process()
-        self.assertEqual(out["year"], 2025)
-        self.assertEqual(out["years"], YEARS)
-        self.assertEqual(out["nation"], PEP["nation"])
-        self.assertEqual(out["states"]["06"], [1006, 1106, 1, 1, 1, 1206])
-        chi = out["cbsa"]["16980"]
-        self.assertEqual(chi["pop"], PEP["cbsa"]["16980"]["pop"])
-        self.assertEqual(chi["counties"], ["17031", "18089"])  # counties under its divisions; no division rows
-        self.assertEqual(out["cbsa"]["15860"]["name"], "Cañon City, CO")  # Latin-1 file
-        self.assertEqual(len(out["_files"]), 2)
-
-    def test_offline_fetch_uses_cache_without_discovery(self):
-        with mock.patch.object(fetch, "OFFLINE", True), \
-                mock.patch.object(PepPopulation, "latest_vintage", side_effect=AssertionError("no discovery offline")), \
-                mock.patch("builtins.print"):
-            self.src.fetch()  # everything cached: no network, no error
-            (self.raw / "pep_population/2025/NST-EST2025-ALLDATA.csv").unlink()
-            with self.assertRaises(FileNotFoundError):  # incomplete vintage: nothing usable cached
-                self.src.fetch()
-
-    def test_rejects_html_saved_as_csv(self):
-        self.put("pep_population/2025/NST-EST2025-ALLDATA.csv", "<html>gone</html>\n")
-        with mock.patch.object(fetch, "OFFLINE", True), mock.patch("builtins.print"), \
-                self.assertRaises(RuntimeError):
-            self.src.fetch()
-        self.assertFalse((self.raw / "pep_population/2025/NST-EST2025-ALLDATA.csv").exists())
-
-
-class AcsOfflineFetchTest(SourceTestCase):
-    def setUp(self):
-        super().setUp()
-        self.src = AcsMetro1Yr()
-        for year, tables in ((2024, self.src.tables), (2025, self.src.tables[:2])):
-            for t in tables:
-                self.put(f"acs_1yr/{year}/{t}.dat", "GEO_ID|X\n")
-
-    def test_offline_uses_newest_complete_cached_year(self):
-        with mock.patch.object(fetch, "OFFLINE", True), \
-                mock.patch.object(AcsMetro1Yr, "latest_year", side_effect=AssertionError("no discovery offline")), \
-                mock.patch("builtins.print") as out:
-            self.src.fetch()
-        self.assertIn("2024", " ".join(str(c) for c in out.call_args_list))
+class MexicanSourceOfflineTest(SourceTestCase):
+    def test_pueblos_magicos_process_and_offline_cache(self):
+        sample = {
+            "pueblos": [
+                {
+                    "slug": "huasca-de-ocampo",
+                    "name": "Huasca de Ocampo",
+                    "state": "Hidalgo",
+                    "state_abbreviation": "HGO",
+                    "latitude": 20.203,
+                    "longitude": -98.576,
+                    "year_designated": 2001,
+                    "population": 17607,
+                    "elevation_m": 2080,
+                    "tags": ["basalt", "pioneer"],
+                    "description_en": "Mexico's first Pueblo Mágico.",
+                    "description_es": "El primer Pueblo Mágico de México.",
+                }
+            ]
+        }
+        import json
+        self.put("pueblos_magicos/pueblos.json", json.dumps(sample))
+        src = PueblosMagicos()
+        with mock.patch.object(fetch, "OFFLINE", True), mock.patch("builtins.print"):
+            src.fetch()
+            out = src.process()
+        self.assertEqual(len(out["pueblos"]), 1)
+        self.assertEqual(out["pueblos"][0]["name"], "Huasca de Ocampo")
+        self.assertTrue(out["pueblos"][0]["description_en"] and out["pueblos"][0]["description_es"])
 
 
 if __name__ == "__main__":

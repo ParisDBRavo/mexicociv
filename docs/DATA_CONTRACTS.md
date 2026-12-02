@@ -1,9 +1,33 @@
-# Data contracts (v2)
+## Data contracts (v2 — MexicoCiv / USACiv shared schema)
 
 The pipeline (Python) and the browser (web/js) agree on these files in `web/data/`. Change a contract here first, then on
-both sides. All coordinates are **map km**: Albers equal-area, origin top-left, y **down** (see `pipeline/core/geo.py`).
+both sides. All coordinates are **map km**: Albers equal-area (`parallels=(17.5, 29.5)`, `lat0=24.0`, `lon0=-102.0` for Mexico at `16 km` hex radius), origin top-left, y **down** (see `pipeline/core/geo.py`).
 Per-cell arrays have length `grid.cols * grid.rows`, with index `row * cols + col` (pointy-top, odd-r layout, see
 `pipeline/core/hexgrid.py` ⇄ `web/js/hex.js`). `null` always means "no data". Never write `0` as a stand-in for "unknown".
+
+### MexicoCiv extensions (`pueblos.json` & Mexican lenses)
+
+* **`pueblos.json` (eager, < 300 kB)**: Built by `pipeline/build/pueblos.py` from `pueblos_magicos` (`SECTUR`).
+  ```jsonc
+  {
+    "version": 1, "vintage": "SECTUR Programa Pueblos Mágicos (177 localidades)", "sources": ["pueblos_magicos"],
+    "rule": "All 177 official Pueblos Mágicos designated by Mexico's Secretaría de Turismo (SECTUR)...",
+    "national": {"total": 177, "states_with_pueblos": 31, "first_year": 2001, "latest_year": 2023},
+    "pueblos": [{"id": "huasca-de-ocampo-hgo", "name": "Huasca de Ocampo", "state": "HGO", "state_name": "Hidalgo",
+                 "county": "13027", "cbsa": null, "year": 2001, "Highlight": "...",
+                 "description_en": "...", "description_es": "...",
+                 "lat": 20.203, "lon": -98.576, "x": 1680.4, "y": 1412.8, "cell": 7412}]
+  }
+  ```
+* **Mexican lenses in `lenses.json` & `counties.json`**: Adds `indigenous` (`pct` speakers age 3+, INEGI Censo),
+  `indigenous_lang` (`category` across 13 language families), `water_stress` (`float` 0–100 CONAGUA hydrological basin
+  water stress), `water_lack` (`pct` dwellings without piped water), `remittances` (`usd` per resident, Banxico),
+  `extreme_poverty` (`pct`, CONEVAL), and `gini` (`float`, CONEVAL), while preserving all core contract keys (`density`,
+  `income`, `home`, `poverty`, `age`, `foreign_born`, `bachelors`, `broadband`, `commute`, `homeownership`, `uninsured`,
+  `forest`, `crop`, `pasture`, `developed`, `faith`, `faith_tradition`, `amenities`, `disasters`, `veterans`).
+* **Bilingual runtime (`web/js/i18n.js`)**: `#lang=es` / `#lang=en` localizes UI labels and mutates metadata fields
+  in-memory (`nation.yields`, `nation.industries`, `lenses`, `resources.types`, `world.tables`) with `_en` snapshots so
+  switching languages is instantaneous without duplicating per-cell arrays on disk.
 
 ## Pipeline conventions
 

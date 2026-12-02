@@ -1,15 +1,4 @@
-"""States: the same economic profile as a city (ACS 1-year + BEA GDP), ranks, and a label anchor.
-
-Also land-cover shares over the state's hexes and the MW of the power plants mapped in resources.json
-(only the sites above each type's threshold, so not the state's total capacity).
-
-Ranks are among the lower 48 + DC (1 = largest). The label anchor is the state's
-"pole of inaccessibility" on the hex map (the hex farthest from the border, by hex
-steps, or one nearly as deep that fits a bigger name), turned along the state's long axis
-when that helps, and sized to fit the run of the state's own hexes through the anchor.
-`size` assumes ~0.6 em per character; for very small states (RI, DE) the 14 km minimum
-can exceed the state, so the frontend should still clamp or hide those labels.
-"""
+"""States: the 32 Mexican Entidades Federativas with economic profiles, ranks (1..32), label anchors, land & energy."""
 
 from __future__ import annotations
 
@@ -20,24 +9,25 @@ from collections import deque
 from ..core.hexgrid import HexGrid
 from ..core.paths import WEB_DATA
 from ..core.store import load_interim, write_web
-from .growth import Growth
-from .yields import YIELDS, economy, gdp_profile
+from .cities import GROWTH_YEARS
+from .growth import rate
+from .yields import GDP_INDUSTRIES, YIELDS, aggregate_geographies, build_mexico_econ_context
 
-REQUIRES = ["_world", "census_boundaries", "acs_1yr", "bea_gdp", "pep_population", "resources.json"]
+REQUIRES = ["_world", "inegi_boundaries", "inegi_censo", "datamexico_censo", "inegi_economy", "resources.json"]
 PRODUCES = ["states.json"]
 
-MIN_LABEL_KM, MAX_LABEL_KM = 14.0, 110.0  # suggested font height range, map km
+MIN_LABEL_KM, MAX_LABEL_KM = 12.0, 95.0
+PCT_KEYS = ["forest", "crop", "pasture", "grass", "shrub", "wetland", "developed"]
+ENERGY_NOTE = (
+    "Only the power plants and wind/solar/geothermal clusters mapped as resources, each above its type's size "
+    "threshold, are counted: this is not the state's total generating capacity."
+)
 
 
 def label_anchor(grid: HexGrid, owner: list[int], s: int, name: str) -> dict | None:
-    """{x, y, angle, size} for state index `s`, or None if it owns no hex (e.g. DC).
-
-    angle: degrees, clockwise on screen (y down), in (-90, 90]. size: suggested font height in map km.
-    """
     cells = [i for i, o in enumerate(owner) if o == s]
     if not cells:
         return None
-    # Multi-source BFS from the border hexes inward.
     dist = {}
     queue = deque()
     for c in cells:
@@ -55,17 +45,14 @@ def label_anchor(grid: HexGrid, owner: list[int], s: int, name: str) -> dict | N
     mx = sum(p[0] for p in pts.values()) / len(cells)
     my = sum(p[1] for p in pts.values()) / len(cells)
 
-    # Principal axis of the hex centres. Labels stay horizontal unless tilting them
-    # along a clearly elongated state (at most 45°) allows a much bigger name.
     sxx = sum((p[0] - mx) ** 2 for p in pts.values())
     syy = sum((p[1] - my) ** 2 for p in pts.values())
     sxy = sum((p[0] - mx) * (p[1] - my) for p in pts.values())
-    theta = 0.5 * math.atan2(2 * sxy, sxx - syy)  # (-90°, 90°], clockwise on screen
+    theta = 0.5 * math.atan2(2 * sxy, sxx - syy)
     angles = [0.0] + ([theta] if 1 <= abs(math.degrees(theta)) <= 45 else [])
     step = grid.radius / 4
 
     def reach(x: float, y: float, ux: float, uy: float) -> float:
-        """Distance (km) from (x, y) along (ux, uy) before leaving the state's hexes."""
         t = 0.0
         while True:
             c = grid.cell_at(x + (t + step) * ux, y + (t + step) * uy)
@@ -74,10 +61,6 @@ def label_anchor(grid: HexGrid, owner: list[int], s: int, name: str) -> dict | N
             t += step
 
     def fit(c: int, t: float) -> float:
-        """Font height (km) for a label centred on hex c at angle t: ~0.6 em per character
-        over 90% of the local run through c, and no taller than 80% of the local breadth.
-        The run is then re-measured along the label's top and bottom edges (twice), so the
-        whole box, not just its centre line, stays inside the state."""
         (x, y), ux, uy = pts[c], math.cos(t), math.sin(t)
         across = 2 * min(reach(x, y, -uy, ux), reach(x, y, uy, -ux))
         h, offsets = 0.8 * across, [0.0]
@@ -90,8 +73,6 @@ def label_anchor(grid: HexGrid, owner: list[int], s: int, name: str) -> dict | N
             offsets = [0.0, h / 2, -h / 2]
         return h
 
-    # Candidates: the pole of inaccessibility and hexes nearly as deep; pick the one (and angle)
-    # that fits the biggest label, a tilted label only if it is 25% bigger than a flat one.
     far = max(dist.values())
     best = None
     for c in cells:
@@ -112,14 +93,7 @@ def label_anchor(grid: HexGrid, owner: list[int], s: int, name: str) -> dict | N
     }
 
 
-PCT_KEYS = ["forest", "crop", "pasture", "grass", "shrub", "wetland", "developed"]
-ENERGY_NOTE = ("Only the power plants and wind/solar/battery clusters mapped as resources, each above its type's "
-               "size threshold (e.g. gas plants of 1,500 MW or more), are counted: this is not the state's total "
-               "generating capacity.")
-
-
 def land_shares(world: dict, s: int) -> dict | None:
-    """Mean world `pct` (0..100) over the state's cells with land-cover samples, as 0..1 fractions."""
     pct, cover, owner = world.get("pct"), world.get("cover"), world["owner"]
     if not pct or not cover:
         return None
@@ -130,12 +104,10 @@ def land_shares(world: dict, s: int) -> dict | None:
 
 
 def energy_by_state() -> dict[str, dict] | None:
-    """abbr → {unit, total, by_type, sites, note} summed from resources.json items of every MW type
-    (states without a mapped site get zeros under "", the default row); None if resources.json is not built."""
     path = WEB_DATA / "resources.json"
     if not path.exists():
         return None
-    res = json.loads(path.read_text())
+    res = json.loads(path.read_text(encoding="utf-8"))
     mw_types = [t["id"] for t in res["types"] if t["unit"] == "MW"]
     mw: dict[str, dict] = {}
     sites: dict[str, dict] = {}
@@ -146,43 +118,95 @@ def energy_by_state() -> dict[str, dict] | None:
     out = {}
     for abbr in ["", *mw]:
         by_type = {k: round(v) for k, v in mw.get(abbr, dict.fromkeys(mw_types, 0)).items()}
-        out[abbr] = {"unit": "MW", "total": sum(by_type.values()), "by_type": by_type,
-                     "sites": sites.get(abbr, dict.fromkeys(mw_types, 0)), "note": ENERGY_NOTE}
+        out[abbr] = {
+            "unit": "MW",
+            "total": sum(by_type.values()),
+            "by_type": by_type,
+            "sites": sites.get(abbr, dict.fromkeys(mw_types, 0)),
+            "note": ENERGY_NOTE,
+        }
     return out
 
 
 def build() -> None:
     world = load_interim("_world")
-    acs_all = load_interim("acs_1yr")
-    acs = acs_all["geos"]
-    growth = Growth(load_interim("pep_population"), acs_all["year"])  # Census estimates, see growth.py
-    bea = load_interim("bea_gdp")
+    bounds = load_interim("inegi_boundaries")
+    censo = load_interim("inegi_censo")
+    dm = load_interim("datamexico_censo")
+    econ = load_interim("inegi_economy")
+
     grid = HexGrid(**world["grid"])
     owner = world["owner"]
-    names = {s["fips"]: s for s in load_interim("census_boundaries")["states"]}
+    names = {s["fips"]: s for s in bounds["states"]}
+    censo_muns = censo["municipios"]
+    ctx = build_mexico_econ_context(censo, econ)
+    state_proj = dm["state_proj"]
 
     energy = energy_by_state()
     if energy is None:
         print("    resources.json not built yet: energy left null")
+
+    geoids_by_state: dict[str, list[str]] = {f"{i:02d}": [] for i in range(1, 33)}
+    for g in sorted(censo_muns):
+        if g[:2] in geoids_by_state:
+            geoids_by_state[g[:2]].append(g)
+
     states = []
     for i, fips in enumerate(world["states"]):
-        meta = names.get(fips, {"abbr": None, "name": fips})
-        rec = acs.get("0400000US" + fips, {})
-        econ = economy(rec, gdp_profile(bea["states"].get(fips), bea["year"]))
-        states.append(
-            {
-                "fips": fips,
-                "abbr": meta["abbr"],
-                "name": meta["name"],
-                **econ,
-                "growth": growth.state(fips),
-                "growth_years": growth.years,
-                "ranks": {},
-                "label": label_anchor(grid, owner, i, meta["name"]),
-                "land": land_shares(world, i),
-                "energy": dict(energy.get(meta["abbr"]) or energy[""]) if energy is not None else None,
-            }
+        meta = names.get(fips, {"abbr": fips, "name": fips})
+        s_censo = censo["states"].get(fips, {})
+        geoids = geoids_by_state.get(fips, [])
+
+        pop_2020 = int(s_censo.get("POBTOT") or sum(censo_muns[g].get("POBTOT") or 0 for g in geoids))
+        sp = state_proj.get(fips, {})
+        scale = (sp["2025"] / sp["2020"]) if (sp.get("2020") and sp.get("2025")) else 1.04
+        pop_2025 = round(pop_2020 * scale)
+        g_rate = rate(pop_2025, pop_2020)
+        if g_rate is None:
+            g_rate = 0.04
+
+        emp_2025 = round(int(s_censo.get("POCUPADA") or 0) * scale)
+        pea = int(s_censo.get("PEA") or 1)
+        pdes = int(s_censo.get("PDESOCUP") or 0)
+        unemp = round(pdes / max(pea, 1), 4)
+
+        # State GDP in USD from CE2019 state_va_mxn * va_to_usd
+        st_sec_va = econ["state_va_mxn"].get(fips, {})
+        st_gdp_usd = round(sum(st_sec_va.values()) * ctx["va_to_usd"])
+        by_ind = {}
+        for k in GDP_INDUSTRIES:
+            if k == "government":
+                by_ind[k] = round(st_gdp_usd * 0.042)
+            else:
+                v = st_sec_va.get(k)
+                by_ind[k] = round(v * ctx["va_to_usd"]) if v is not None else None
+        disc_s = sum(v for v in by_ind.values() if v is not None)
+        if disc_s > 0:
+            adj = st_gdp_usd / disc_s
+            by_ind = {k: (round(v * adj) if v is not None else None) for k, v in by_ind.items()}
+
+        econ_dict = aggregate_geographies(
+            geoids, censo_muns, ctx,
+            override_gdp_usd=st_gdp_usd,
+            override_by_ind=by_ind,
+            override_pop=pop_2025,
+            override_emp=emp_2025,
+            override_unemp=unemp,
         )
+
+        states.append({
+            "fips": fips,
+            "abbr": meta["abbr"],
+            "name": meta["name"],
+            **econ_dict,
+            "growth": g_rate,
+            "growth_years": GROWTH_YEARS,
+            "ranks": {},
+            "label": label_anchor(grid, owner, i, meta["name"]),
+            "land": land_shares(world, i),
+            "energy": dict(energy.get(meta["abbr"]) or energy[""]) if energy is not None else None,
+        })
+
     for y in YIELDS:
         key = y["key"]
         ranked = sorted((s for s in states if s["yields"][key] is not None), key=lambda s: -s["yields"][key])
@@ -190,7 +214,7 @@ def build() -> None:
             s["ranks"][key] = r
         for s in states:
             s["ranks"].setdefault(key, None)
+
     write_web("states.json", states)
     no_label = [s["abbr"] for s in states if not s["label"]]
-    print(f"    {len(states)} states" + (f"; no hexes (no label anchor): {', '.join(no_label)}" if no_label else ""))
-
+    print(f"    {len(states)} Mexican states" + (f"; no label anchor: {', '.join(no_label)}" if no_label else ""))

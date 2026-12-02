@@ -1,22 +1,46 @@
-// Map-art extension: tile improvements (Interstates and major highways, railroads, ports, airports),
-// military forts and restricted ground, wonders and protected land, and freight trade routes, each as a static layer
-// drawn into the cached map (nothing animates; an idle map draws no frames), with a switch in the "Map" menu.
-//
-// Data: infrastructure.json, military.json, wonders.json and trade.json (loaded eagerly by main.js right after the
-// first frame; app.loadData returns the same promise). A missing file (null) leaves its layers off and their switches
-// harmless. Defaults: roads, rail, ports & airports, military and wonders on (roads, rail and hubs only from the region
-// view in: see each layer's minRpx), trade routes off.
+// Map-art extension: Mexican Autopistas & Federal Highways, Railroads, SEMAR Ports & AFAC Airports,
+// SEDENA/SEMAR Forts & Ranges, Wonders & CONANP Protected Land, SECTUR Pueblos Mágicos (177 towns), and Freight Trade Routes.
 import { createModel } from "./model.js";
 import { makeLayers } from "./layers.js";
 import { tips } from "./tips.js";
+import { tr, onLangChange } from "../../i18n.js";
 
 const TOGGLES = [
-  { id: "roads", label: "Roads", icon: "t-road", def: true, title: "Interstates and major highways (Natural Earth, as map art)", layers: ["roads"] },
-  { id: "rail", label: "Railroads", icon: "t-rail", def: true, title: "Main and secondary rail lines (Natural Earth, as map art)", layers: ["rail"] },
-  { id: "hubs", label: "Ports & airports", icon: "d-harbor", def: true, title: "USACE principal ports by tonnage, FAA primary and cargo airports", layers: ["hubs"] },
-  { id: "military", label: "Military", icon: "m-army", def: true, title: "DoD installations as forts, the largest ranges as restricted ground", layers: ["forts", "restricted", "plates"] },
-  { id: "wonders", label: "Wonders", icon: "w-landmark", def: true, title: "Most-visited parks, top research universities and curated landmarks", layers: ["wonders", "protected", "plates"] },
-  { id: "trade", label: "Trade routes", icon: "t-trade", def: false, title: "The 40 largest freight flows between states (FAF5 estimates)", layers: ["trade"] },
+  {
+    id: "pueblos", icon: "✨", def: true, layers: ["pueblos", "plates"],
+    en: ["Pueblos Mágicos", "All 177 SECTUR Pueblos Mágicos cultural & historic towns"],
+    es: ["Pueblos Mágicos", "Los 177 Pueblos Mágicos oficiales de SECTUR (2001–2023)"],
+  },
+  {
+    id: "wonders", icon: "w-landmark", def: true, layers: ["wonders", "protected", "plates"],
+    en: ["Wonders", "CONANP parks, INAH archaeological pyramids, research universities & landmarks"],
+    es: ["Maravillas", "Parques CONANP, zonas arqueológicas INAH, universidades y monumentos"],
+  },
+  {
+    id: "roads", icon: "t-road", def: true, layers: ["roads"],
+    en: ["Autopistas & highways", "Mexican toll autopistas and federal highways (Natural Earth)"],
+    es: ["Autopistas y carreteras", "Autopistas de cuota y carreteras federales (Natural Earth)"],
+  },
+  {
+    id: "rail", icon: "t-rail", def: true, layers: ["rail"],
+    en: ["Railroads", "Mexican main and secondary rail lines (Natural Earth)"],
+    es: ["Ferrocarriles", "Vías férreas principales y secundarias de México"],
+  },
+  {
+    id: "hubs", icon: "d-harbor", def: true, layers: ["hubs"],
+    en: ["Ports & airports", "SEMAR principal seaports and AFAC commercial/cargo airports"],
+    es: ["Puertos y aeropuertos", "Puertos marítimos SEMAR y aeropuertos comerciales/carga AFAC"],
+  },
+  {
+    id: "military", icon: "m-army", def: true, layers: ["forts", "restricted", "plates"],
+    en: ["Military", "SEDENA, FAM & SEMAR commands and restricted training ranges"],
+    es: ["Fuerzas Armadas", "Instalaciones SEDENA, FAM y SEMAR y campos de adiestramiento"],
+  },
+  {
+    id: "trade", icon: "t-trade", def: false, layers: ["trade"],
+    en: ["Trade corridors", "Top 40 interstate & USMCA freight corridors"],
+    es: ["Rutas comerciales", "Los 40 mayores corredores interestatales de carga"],
+  },
 ];
 
 export function install(app) {
@@ -25,26 +49,44 @@ export function install(app) {
   const layers = makeLayers(model, on, { tips, app });
   for (const l of layers) app.registerStaticLayer(l);
 
-  for (const t of TOGGLES) {
-    app.ui.addMapToggle({
-      id: t.id, label: t.label, icon: t.icon, title: t.title, default: t.def,
-      get: () => on[t.id],
-      set: (v) => {
-        on[t.id] = !!v;
-        app.requestDraw();
-      },
-    });
-  }
+  const registerToggles = () => {
+    for (const t of TOGGLES) {
+      const [label, title] = tr(t.en, t.es);
+      app.ui.addMapToggle({
+        id: t.id, label, icon: t.icon, title, default: t.def,
+        get: () => on[t.id],
+        set: (v) => {
+          on[t.id] = !!v;
+          app.requestDraw();
+        },
+      });
+    }
+  };
+  registerToggles();
+  onLangChange(() => registerToggles());
 
   const apply = (name, data) => {
     model.setData(name, data);
     app.requestDraw();
   };
-  for (const name of ["infrastructure", "military", "wonders", "trade"]) {
+  for (const name of ["infrastructure", "military", "wonders", "pueblos", "trade"]) {
     if (app.data[name] !== undefined) apply(name, app.data[name]);
     else app.loadData(name).then((d) => apply(name, d), (err) => console.warn(`map layers: ${name} failed to load`, err));
   }
 
-  // For debugging and the gallery: the model and switches.
+  // Clicking a Pueblo Mágico or Wonder zooms smoothly to it and selects its city or state
+  app.on("mapclick", ({ x, y }) => {
+    const Rpx = app.w.grid.R * app.cam.scale;
+    const hitLayer = (lid) => layers.find((l) => l.id === lid && l.visible?.() && Rpx >= (l.minRpx || 0))?.hit?.(x, y, Rpx);
+    const pHit = hitLayer("pueblos");
+    if (pHit?.data) {
+      const p = pHit.data;
+      app.flyTo(p.x, p.y, Math.max(app.cam.scale, 1.55));
+      app.ui.toast(`✨ ${p.name} (${p.state_name || p.state})`);
+      return true;
+    }
+    return false;
+  });
+
   app.mapArt = { model, on, layers };
 }

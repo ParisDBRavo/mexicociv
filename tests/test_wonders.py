@@ -1,5 +1,4 @@
-"""Wonders: the selection rules (parks within unit types, the National Mall merge, R1 universities with a
-per-metro cap, curated landmarks) and wonders.json's check()."""
+"""Wonders: selection rules and wonders.json's check()."""
 
 import copy
 import json
@@ -9,7 +8,6 @@ from pathlib import Path
 from unittest import mock
 
 from pipeline.build import wonders
-from pipeline.sources import nps
 
 from test_check import dataset
 
@@ -57,12 +55,6 @@ class ParkRulesTest(unittest.TestCase):
         self.assertEqual(wonders.park_kind("LAKE", "National Recreation Area"), "recreation")
         self.assertEqual(wonders.park_kind("GRCA", "National Park"), "natural")
         self.assertEqual(wonders.park_kind("MUWO", "National Monument"), "natural")  # many monuments are landscapes
-
-    def test_unit_type_normalisation(self):
-        self.assertEqual(nps.unit_type("National Parks"), "National Park")
-        self.assertEqual(nps.unit_type("Parkways"), "Parkway")
-        self.assertEqual(nps.unit_type("National Recreation Areas"), "National Recreation Area")
-        self.assertEqual(nps.unit_type("National Park"), "National Park")
 
 
 class UniversityRuleTest(unittest.TestCase):

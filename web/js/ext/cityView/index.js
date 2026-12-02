@@ -17,6 +17,7 @@ import { createBannerFocus } from "./bannerFocus.js";
 import { render, goToSection } from "./screen.js";
 import { icon } from "../../ui/icon.js";
 import { esc } from "../../format.js";
+import { tr } from "../../i18n.js";
 
 const MODE = "city";
 const CSS_HREF = new URL("../../../css/cityview.css", import.meta.url).href;
@@ -56,21 +57,25 @@ export async function install(app) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "cv-open";
-    b.innerHTML = `<span class="cv-open-ic" aria-hidden="true">${icon("layers", "▦", { size: 15 })}</span><span>Open City View</span><span class="cv-open-go" aria-hidden="true">›</span>`;
-    b.title = `Open ${city.name} in the City View: its metro on the map, citizens, economy, workforce, resources and peers`;
+    b.innerHTML = `<span class="cv-open-ic" aria-hidden="true">${icon("layers", "▦", { size: 15 })}</span><span>${tr("Open City View", "Abrir Vista de Ciudad")}</span><span class="cv-open-go" aria-hidden="true">›</span>`;
+    b.title = tr(
+      `Open ${city.name} in the City View: metro footprint, citizens, SCIAN districts, economy, resources & peers`,
+      `Abrir ${city.name} en Vista de Ciudad: huella metropolitana, ciudadanos, distritos SCIAN, economía, recursos y pares`,
+    );
     b.onclick = () => openCityView(city);
     head.appendChild(b);
     addDistrictsLink(panel, city);
   }
 
-  // The quick panel's industry list (ACS C24030: where residents work) is not the City View's Districts (BLS QCEW:
-  // industries concentrated in the metro's own jobs). A line under it says so and opens the Districts tab.
   function addDistrictsLink(panel, city) {
-    const sec = [...panel.querySelectorAll(".cp-section")].find((s) => /where (people|residents) work/i.test(s.querySelector("h3")?.textContent || ""));
+    const sec = [...panel.querySelectorAll(".cp-section")].find((s) => /where (people|residents) work|sectores de empleo/i.test(s.querySelector("h3")?.textContent || ""));
     if (!sec || sec.querySelector(".cv-plink")) return;
     const p = document.createElement("p");
     p.className = "cv-plink";
-    p.innerHTML = `These are residents' industries (ACS). The metro's specialised districts, from jobs counted at employers (BLS QCEW), are in the City View. <button type="button">Districts ›</button>`;
+    p.innerHTML = `${tr(
+      "These are residents' industries (INEGI Censo). Specialised SCIAN districts (Censos Económicos) are in the City View.",
+      "Estos son sectores donde trabajan los residentes (Censo INEGI). Los distritos especializados SCIAN están en Vista de Ciudad.",
+    )} <button type="button">${tr("Districts ›", "Distritos ›")}</button>`;
     p.querySelector("button").onclick = () => openCityView(city, { section: "districts" });
     sec.appendChild(p);
   }
@@ -212,13 +217,16 @@ export async function install(app) {
     const n = m.footprint.length;
     cv.legend.setAttribute("aria-label", `${m.city.name} metro on the map`);
     cv.legend.innerHTML = `
-      <div class="cv-ml-t"><i class="cv-ml-sw" style="--sc:${col}"></i><b title="${esc(m.city.full || m.city.name)}">${esc(m.city.name)}</b><span class="cv-ml-k">· ${n} hex${n === 1 ? "" : "es"}</span><button type="button" class="cv-ml-i" aria-controls="cv-ml-body" title="Map key">i</button></div>
-      <div class="cv-ml-sch">${icon("layers", "▦", { size: 11 })}District positions are schematic</div>
+      <div class="cv-ml-t"><i class="cv-ml-sw" style="--sc:${col}"></i><b title="${esc(m.city.full || m.city.name)}">${esc(m.city.name)}</b><span class="cv-ml-k">· ${n} hex${n === 1 ? "" : "es"}</span><button type="button" class="cv-ml-i" aria-controls="cv-ml-body" title="${tr("Map key", "Clave del mapa")}">i</button></div>
+      <div class="cv-ml-sch">${icon("layers", "▦", { size: 11 })}${tr("District positions are schematic", "La posición de los distritos es esquemática")}</div>
       <div class="cv-ml-body" id="cv-ml-body">
-        <div class="cv-ml-r"><span class="cv-ml-pill">${icon("pop", "👥", { size: 11 })}≈</span>residents per hex <small>(density × area)</small></div>
-        <div class="cv-ml-r"><span class="cv-ml-pill">${icon("l-developed", "▦", { size: 11 })}%</span>main land use</div>
-        <div class="cv-ml-r"><span class="cv-ml-hex" aria-hidden="true"></span>districts: real specialisations <small>(BLS QCEW)</small></div>
-        <p class="cv-ml-n">The districts are real (industries with a high share of the metro's jobs), but their positions are schematic: they are not where the jobs are.</p>
+        <div class="cv-ml-r"><span class="cv-ml-pill">${icon("pop", "👥", { size: 11 })}≈</span>${tr("residents per hex", "hab. por hexágono")} <small>(${tr("density × area", "densidad × área")})</small></div>
+        <div class="cv-ml-r"><span class="cv-ml-pill">${icon("l-developed", "▦", { size: 11 })}%</span>${tr("main land use", "uso principal del suelo")}</div>
+        <div class="cv-ml-r"><span class="cv-ml-hex" aria-hidden="true"></span>${tr("districts: real SCIAN specialisations", "distritos: especializaciones SCIAN")} <small>(INEGI CE)</small></div>
+        <p class="cv-ml-n">${tr(
+          "Districts reflect real SCIAN sector concentrations (INEGI Censos Económicos), placed schematically on nearby hexes.",
+          "Los distritos reflejan concentraciones sectoriales reales (Censos Económicos INEGI), colocados esquemáticamente en hexágonos cercanos.",
+        )}</p>
       </div>`;
     setLegendOpen(legendOpen ?? false);
   }
@@ -470,6 +478,13 @@ export async function install(app) {
   app.on("camera", (e) => wantBadges(e?.Rpx ?? 0));
   if (app.data.districts) setBadges(app.data.districts);
   else wantBadges(app.w.grid.R * app.cam.scale);
+
+  app.on("lang", () => {
+    if (app.mode === MODE && cv.city && cv.dock) {
+      cv.city = null; // force full dock re-render in new language
+      show(app.state.selectedCity, { fit: false });
+    }
+  });
 
   app.cityView = { open: openCityView, close: () => leave(true), get city() { return cv.city; }, get model() { return cv.model; } };
 }

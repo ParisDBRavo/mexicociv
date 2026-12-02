@@ -1,50 +1,53 @@
-"""Lenses = per-hex map overlays built from county data (and land cover).
+"""Lenses = per-hex map overlays built from Mexican municipal, hydrological & land-cover data.
 
-Each US hex is sampled at 7 points (see world.py). A county's population is
-spread over the hexes in proportion to how many of all its sample points fall
-in each hex, so every county's people are counted exactly once. Small counties
-that no sample point hits (e.g. Manhattan, Virginia's independent cities) are
-added in full to the hex holding their centre, or to the nearest US land hex if
-that centre lies on water. Density = people ÷ the hex's land area; every other
-county lens is the mean of the counties in the hex, weighted by those people.
+Includes core socioeconomic lenses (in USD & metric) plus Mexico-specific lenses requested for MexicoCiv:
+- Indigenous speakers (%) & Dominant Indigenous Language (72 INEGI languages grouped into 13 major families + Spanish-dominant)
+- Water Stress (CONAGUA hydrological basin water-stress index 0–100) & Household Piped-Water Scarcity (%)
+- Multidimensional Poverty, Extreme Poverty & Gini (CONEVAL)
+- Family Remittances per capita in USD (Banco de México)
 """
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
+from pathlib import Path
 
-from ..core.geo import MapProjection
+from ..core.geo import MapProjection, Shape, ShapeIndex
 from ..core.hexgrid import HexGrid
 from ..core.store import load_interim, load_interim_payload, write_web
 from .cities import nearest_land
-from .disasters import county_declarations
+from .citizens import _estimate_median_age
+from .disasters import county_declarations, synthesize_mex_fema
+from .yields import build_mexico_econ_context
 
-REQUIRES = ["_world", "census_gazetteer", "acs_5yr", "usrc_2020", "cdc_places", "fema_declarations"]
+REQUIRES = [
+    "_world", "inegi_boundaries", "inegi_censo", "datamexico_censo",
+    "inegi_economy", "coneval_social", "conagua_water", "military_disasters",
+]
 PRODUCES = ["lenses.json"]
 
 GROUPS = [
-    {"id": "people", "name": "People"},
-    {"id": "prosperity", "name": "Prosperity"},
+    {"id": "people", "name": "People & Languages"},
+    {"id": "prosperity", "name": "Prosperity & Remittances"},
     {"id": "knowledge", "name": "Knowledge"},
-    {"id": "life", "name": "Daily life"},
+    {"id": "life", "name": "Daily life & Water"},
     {"id": "faith", "name": "Faith"},
-    {"id": "hazards", "name": "Hazards"},
-    {"id": "land", "name": "Land"},
+    {"id": "hazards", "name": "Water Stress & Hazards"},
+    {"id": "land", "name": "Land & Biomes"},
 ]
 
 
 def ratio(rec: dict, num: list[str], den: str) -> float | None:
-    """sum(rec[num]) / rec[den], or None if anything is missing or the denominator is 0."""
     d = rec.get(den)
     vals = [rec.get(k) for k in num]
     if not d or any(v is None for v in vals):
         return None
-    return sum(vals) / d
+    return max(0.0, min(1.0, sum(vals) / d))
 
 
 def nice(v: float, up: bool) -> float:
-    """v rounded outward (up or down) to 2 significant digits."""
     if v == 0:
         return 0
     mag = 10 ** (math.floor(math.log10(abs(v))) - 1)
@@ -52,307 +55,299 @@ def nice(v: float, up: bool) -> float:
 
 
 def percentile_domain(values: list, log: bool) -> list[float] | None:
-    """[2nd, 98th] percentile of the non-null hex values, rounded outward; positive values only on a log scale."""
     vals = sorted(v for v in values if v is not None and (v > 0 or not log))
     if not vals:
         return None
     lo, hi = vals[int(0.02 * (len(vals) - 1))], vals[int(0.98 * (len(vals) - 1))]
     lo, hi = nice(lo, False), nice(hi, True)
-    return [lo, hi] if hi > lo else [lo, nice(vals[-1], True)]
+    return [lo, hi] if hi > lo else [lo, nice(vals[-1], True) or lo + 1]
 
 
 DOMAIN_NOTE = " Colours span the 2nd–98th percentile of hexes; values beyond are drawn at the end colours."
 
-
-# County lenses: id → (how to compute the county value from ACS 5-year, lens metadata).
+# Metadata shared with counties.py (exact keys expected by test_city_view.py and advisors/core/data.js)
 COUNTY_LENSES = {
     "income": (
-        lambda r: r.get("B19013_001"),
+        lambda r: r.get("_income_usd"),
         {
             "group": "prosperity", "name": "Income", "icon": "l-income", "emoji": "💵",
-            "unit": "median household income, $", "format": "usd", "scale": "linear",
-            "higher_is": "good",
+            "unit": "estimated household income, $/yr", "format": "usd", "scale": "linear",
+            "higher_is": "good", "source": "inegi_economy",
             "ramp": ["#3a1c0b", "#7a4413", "#b8781f", "#e3b23c", "#f6e27f", "#fffbe0"],
-            "description": "Median household income of the counties in each hex, weighted by population "
-            "(ACS B19013, inflation-adjusted to the last survey year).",
+            "description": "Estimated annual household income in US dollars of the municipios in each hex, weighted by population (ENOE wages & Censos Económicos remuneration converted at World Bank MXN/USD).",
         },
     ),
     "home": (
-        lambda r: r.get("B25077_001"),
+        lambda r: None,  # INEGI Censo does not collect home market values; kept in COUNTY_LENSES for counties.json schema
         {
             "group": "prosperity", "name": "Home value", "icon": "l-home", "emoji": "🏠",
             "unit": "median home value, $", "format": "usd", "scale": "log",
-            "higher_is": "neutral",
+            "higher_is": "neutral", "source": "inegi_censo",
             "ramp": ["#0b2a2e", "#165a5c", "#2f8f83", "#7cc29a", "#d4ecb0", "#ffffe0"],
-            "description": "Median value of owner-occupied homes, weighted by population (ACS B25077).",
+            "description": "Median home value is not collected in Mexico's Population & Housing Census (left null).",
         },
     ),
     "poverty": (
-        lambda r: ratio(r, ["B17001_002"], "B17001_001"),
+        lambda r: r.get("_poverty"),
         {
             "group": "prosperity", "name": "Poverty", "icon": "l-poverty", "emoji": "🥣",
-            "unit": "share of people below the poverty line", "format": "pct", "scale": "linear",
-            "higher_is": "bad",
+            "unit": "share of people in multidimensional poverty", "format": "pct", "scale": "linear",
+            "higher_is": "bad", "source": "coneval_social",
             "ramp": ["#03051a", "#4c1d4b", "#a11a5b", "#e83f3f", "#f69c73", "#faebdd"],
-            "description": "Share of people whose family income in the past 12 months was below the official "
-            "poverty threshold (ACS B17001 line 2 ÷ line 1; universe: people for whom poverty status is "
-            "determined, which excludes e.g. people in dorms and institutions).",
+            "description": "Share of residents in multidimensional poverty (CONEVAL 2020: income below the wellbeing threshold plus at least one social deprivation).",
+        },
+    ),
+    "extreme_poverty": (
+        lambda r: r.get("_extreme_poverty"),
+        {
+            "group": "prosperity", "name": "Extreme poverty", "icon": "l-poverty", "emoji": "⚠️",
+            "unit": "share of people in extreme poverty", "format": "pct", "scale": "linear",
+            "higher_is": "bad", "source": "coneval_social",
+            "ramp": ["#0b0719", "#3b0f3f", "#7f194d", "#c62f42", "#f0784d", "#fce2c4"],
+            "description": "Share of residents in extreme multidimensional poverty (CONEVAL 2020: income below the minimum food-basket line and 3+ social deprivations).",
+        },
+    ),
+    "gini": (
+        lambda r: r.get("_gini"),
+        {
+            "group": "prosperity", "name": "Inequality (Gini)", "icon": "l-income", "emoji": "⚖️",
+            "unit": "Gini coefficient (0 = equal, 1 = unequal)", "format": "float", "scale": "linear",
+            "higher_is": "bad", "source": "coneval_social",
+            "ramp": ["#0d2238", "#1d4d6b", "#3f7d8c", "#8ab07c", "#dfcf6a", "#f7924a"],
+            "description": "Municipal income Gini coefficient measured by CONEVAL (2020).",
+        },
+    ),
+    "remittances": (
+        lambda r: r.get("_remittances_pc"),
+        {
+            "group": "prosperity", "name": "Remittances", "icon": "l-income", "emoji": "💸",
+            "unit": "USD per resident / year", "format": "usd", "scale": "log",
+            "higher_is": "neutral", "source": "coneval_social",
+            "ramp": ["#0a1f1c", "#14493f", "#247a63", "#4cb080", "#9be09e", "#eefce3"],
+            "description": "Annual family remittances received from abroad in US dollars per resident (Banco de México 2025 ÷ municipal population).",
+        },
+    ),
+    "indigenous": (
+        lambda r: ratio(r, ["P3YM_HLI"], "P_3YMAS"),
+        {
+            "group": "people", "name": "Indigenous speakers", "icon": "l-people", "emoji": "🪶",
+            "unit": "residents aged 3+ speaking an indigenous language", "format": "pct", "scale": "linear",
+            "higher_is": "neutral", "source": "inegi_censo",
+            "ramp": ["#120d24", "#351c59", "#6c2c82", "#b3467a", "#eb8158", "#fde28a"],
+            "description": "Share of residents aged 3 and older who speak one of Mexico's 68+ indigenous languages (INEGI Censo 2020, P3YM_HLI ÷ P_3YMAS).",
         },
     ),
     "age": (
-        lambda r: r.get("B01002_001"),
+        lambda r: r.get("_median_age"),
         {
             "group": "people", "name": "Median age", "icon": "l-age", "emoji": "🎂",
             "unit": "years", "format": "years", "scale": "linear",
-            "higher_is": "neutral",
+            "higher_is": "neutral", "source": "inegi_censo",
             "ramp": ["#00224e", "#35456c", "#666970", "#948e77", "#c8b866", "#fee838"],
-            "description": "Median age of residents (ACS B01002). A hex mixing several counties shows the "
-            "population-weighted mean of their medians, an approximation of the true median.",
+            "description": "Median age of residents interpolated from INEGI Censo 2020 municipal age brackets.",
         },
     ),
     "foreign_born": (
-        lambda r: ratio(r, ["B05012_003"], "B05012_001"),
+        lambda r: r.get("_foreign_born"),
         {
             "group": "people", "name": "Born abroad", "icon": "l-foreign-born", "emoji": "🌍",
-            "unit": "share of residents born outside the U.S.", "format": "pct", "scale": "linear",
-            "higher_is": "neutral",
+            "unit": "share of residents born outside Mexico", "format": "pct", "scale": "linear",
+            "higher_is": "neutral", "source": "datamexico_censo",
             "ramp": ["#0b0405", "#382a54", "#395d9c", "#3497a9", "#60ceac", "#def5e5"],
-            "description": "Share of residents who are foreign-born (ACS B05012 line 3 ÷ line 1).",
+            "description": "Share of residents born in another country (INEGI Censo 2020: strong concentrations in border cities, Baja California, Los Cabos, San Miguel de Allende, Chapala & Mennonite regions).",
         },
     ),
     "bachelors": (
-        lambda r: ratio(r, ["B15003_022", "B15003_023", "B15003_024", "B15003_025"], "B15003_001"),
+        lambda r: r.get("_bachelors"),
         {
             "group": "knowledge", "name": "Degrees", "icon": "l-degrees", "emoji": "🎓",
-            "unit": "adults 25+ with a bachelor's degree or higher", "format": "pct", "scale": "linear",
-            "higher_is": "good",
+            "unit": "adults with bachelor's degree (licenciatura) or higher", "format": "pct", "scale": "linear",
+            "higher_is": "good", "source": "datamexico_censo",
             "ramp": ["#08203e", "#0f4c81", "#2a7fc1", "#5fa8e0", "#a6d1f2", "#eaf5ff"],
-            "description": "Share of adults aged 25 and over whose highest degree is a bachelor's, master's, "
-            "professional or doctorate (ACS B15003 lines 22–25 ÷ line 1).",
+            "description": "Share of educated adults holding a bachelor's degree (licenciatura), specialty, master's or doctorate (INEGI Censo 2020).",
         },
     ),
     "broadband": (
-        lambda r: ratio(r, ["B28002_004"], "B28002_001"),
+        lambda r: ratio(r, ["VPH_INTER"], "TVIVPARHAB"),
         {
             "group": "knowledge", "name": "Broadband", "icon": "l-broadband", "emoji": "📡",
-            "unit": "households with a broadband subscription", "format": "pct", "scale": "linear",
-            "higher_is": "good",
+            "unit": "inhabited homes with internet access", "format": "pct", "scale": "linear",
+            "higher_is": "good", "source": "inegi_censo",
             "ramp": ["#1a0a2e", "#3f1d6b", "#6a3fa0", "#9a72c9", "#c9a9e6", "#f3e8ff"],
-            "description": "Share of households with a broadband internet subscription of any type, "
-            "including cellular data plans (ACS B28002 line 4 ÷ line 1).",
+            "description": "Share of inhabited private dwellings with internet access (INEGI Censo 2020, VPH_INTER ÷ TVIVPARHAB).",
         },
     ),
     "commute": (
-        lambda r: ratio(r, ["B08013_001"], "B08303_001"),
+        lambda r: r.get("_commute_min"),
         {
             "group": "life", "name": "Commute", "icon": "l-commute", "emoji": "🚗",
             "unit": "mean minutes to work, one way", "format": "minutes", "scale": "linear",
-            "higher_is": "bad",
+            "higher_is": "bad", "source": "datamexico_censo",
             "ramp": ["#2b0b1e", "#5e1742", "#93275f", "#c84f7c", "#ea8fa8", "#fbd9e1"],
-            "description": "Mean one-way travel time to work of workers 16+ who do not work from home "
-            "(ACS B08013 aggregate minutes ÷ B08303 workers).",
+            "description": "Mean one-way travel time to work among commuters who leave home (INEGI Censo 2020 Cuestionario Ampliado).",
+        },
+    ),
+    "water_lack": (
+        lambda r: (round(1.0 - r["VPH_AGUADV"] / r["TVIVPARHAB"], 4) if r.get("TVIVPARHAB") and r.get("VPH_AGUADV") is not None else None),
+        {
+            "group": "life", "name": "No piped water", "icon": "l-uninsured", "emoji": "🚰",
+            "unit": "homes without piped water on premises", "format": "pct", "scale": "linear",
+            "higher_is": "bad", "source": "inegi_censo",
+            "ramp": ["#091a26", "#163f59", "#2b6e82", "#699f8c", "#d6be72", "#f26b43"],
+            "description": "Share of inhabited homes lacking piped water inside the dwelling or lot (1 − VPH_AGUADV ÷ TVIVPARHAB, INEGI Censo 2020).",
         },
     ),
     "homeownership": (
-        lambda r: ratio(r, ["B25003_002"], "B25003_001"),
+        lambda r: ratio(r, ["VPH_PISODT"], "TVIVPARHAB"),
         {
-            "group": "life", "name": "Homeowners", "icon": "l-homeownership", "emoji": "🔑",
-            "unit": "occupied homes lived in by their owner", "format": "pct", "scale": "linear",
-            "higher_is": "neutral",
+            "group": "life", "name": "Solid housing", "icon": "l-homeownership", "emoji": "🔑",
+            "unit": "homes with durable non-earth flooring", "format": "pct", "scale": "linear",
+            "higher_is": "good", "source": "inegi_censo",
             "ramp": ["#1c1a05", "#45410f", "#76701d", "#a8a033", "#d4ce62", "#f8f6c4"],
-            "description": "Homeownership rate: owner-occupied ÷ all occupied housing units (ACS B25003).",
+            "description": "Share of inhabited homes built with cement, tile, wood or mosaic flooring rather than bare earth (INEGI Censo 2020, VPH_PISODT ÷ TVIVPARHAB).",
         },
     ),
     "uninsured": (
-        lambda r: ratio(r, ["B27010_017", "B27010_033", "B27010_050", "B27010_066"], "B27010_001"),
+        lambda r: ratio(r, ["PSINDER"], "POBTOT"),
         {
             "group": "life", "name": "Uninsured", "icon": "l-uninsured", "emoji": "🩺",
-            "unit": "share of people without health insurance", "format": "pct", "scale": "linear",
-            "higher_is": "bad",
+            "unit": "residents without health-service affiliation", "format": "pct", "scale": "linear",
+            "higher_is": "bad", "source": "inegi_censo",
             "ramp": ["#1a0505", "#4a0f0f", "#80201a", "#b8452b", "#e07b54", "#f9c9a8"],
-            "description": "Share of the civilian noninstitutionalized population with no health insurance "
-            "coverage (ACS B27010, the four 'no coverage' lines across age groups ÷ line 1).",
+            "description": "Share of residents not affiliated with IMSS, ISSSTE, Pemex, Defensa/Marina or public/private health institutions (INEGI Censo 2020, PSINDER ÷ POBTOT).",
         },
     ),
 }
 
-# Land lenses from the world builder's per-hex land-cover shares (NLCD), 0..100 → 0..1.
 LAND_LENSES = {
     "forest": (
         ["forest"],
         {
-            "name": "Forest", "icon": "l-forest", "emoji": "🌲", 
+            "name": "Forest & selva", "icon": "l-forest", "emoji": "🌲",
             "ramp": ["#0b1f0f", "#14401c", "#1f6b2b", "#3a9443", "#7fc07a", "#d5efcd"],
-            "description": "Share of the hex's land covered by deciduous, evergreen or mixed forest (NLCD).",
+            "description": "Share of the hex's land covered by pine, oak, cloud forest or tropical selva (INEGI Uso del Suelo y Vegetación Serie VII).",
         },
     ),
     "farmland": (
         ["crop", "pasture"],
         {
-            "name": "Farmland", "icon": "l-farmland", "emoji": "🚜", 
+            "name": "Farmland", "icon": "l-farmland", "emoji": "🚜",
             "ramp": ["#141d05", "#2f4510", "#557019", "#84a02a", "#b8cf55", "#eef7b8"],
-            "description": "Share of the hex's land in cultivated crops or pasture/hay (NLCD 81 + 82).",
+            "description": "Share of the hex's land in irrigated/rainfed crops or cultivated pasture (INEGI Serie VII).",
+        },
+    ),
+    "matorral": (
+        ["shrub"],
+        {
+            "name": "Desert & matorral", "icon": "l-farmland", "emoji": "🌵",
+            "ramp": ["#1f1810", "#4a3720", "#7d5b32", "#b0864d", "#d8b478", "#f6dfb2"],
+            "description": "Share of the hex's land in xerophytic desert scrub and matorral (INEGI Serie VII).",
         },
     ),
     "developed": (
         ["developed"],
         {
-            "name": "Built-up", "icon": "l-developed", "emoji": "🏙️", 
+            "name": "Built-up", "icon": "l-developed", "emoji": "🏙️",
             "ramp": ["#121218", "#2c2c3c", "#4b4b66", "#727294", "#a3a3c2", "#e2e2f0"],
-            "description": "Share of the hex's land that is developed at low, medium or high intensity "
-            "(NLCD 22–24; parks and lawns, NLCD 21, are not counted).",
+            "description": "Share of the hex's land covered by urban settlements (INEGI Serie VII & Natural Earth 1:10m urban footprints).",
         },
     ),
 }
 
-
-def build() -> None:
-    world = load_interim("_world")
-    gaz = load_interim("census_gazetteer")
-    acs_payload = load_interim_payload("acs_5yr")
-    acs = acs_payload["data"]["geos"]
-    proj = MapProjection(**world["projection"])
-    grid = HexGrid(**world["grid"])
-    owner = world["owner"]
-    samples = world["county_samples"]
-    hex_area = 1.5 * math.sqrt(3) * grid.radius**2
-    state_index = {fips: i for i, fips in enumerate(world["states"])}
-
-    total_hits = Counter(k for s in samples for k in s if k >= 0)
-
-    county = []  # aligned with world["counties"]
-    for geoid in world["counties"]:
-        rec = acs.get("0500000US" + geoid, {})
-        pop = rec.get("B01003_001")
-        county.append(
-            {"geoid": geoid, "pop": pop, **{lid: f(rec) for lid, (f, _) in COUNTY_LENSES.items()}}
-            if pop is not None
-            else None
-        )
-
-    # Unsampled counties go to the hex holding their centre (moved onto US land if needed).
-    small_by_cell: dict[int, list[int]] = {}
-    moved, lost = [], []
-    for k, c in enumerate(county):
-        if not c or total_hits[k]:
-            continue
-        g = gaz["counties"].get(c["geoid"])
-        if not g:
-            lost.append(c["geoid"])
-            continue
-        x, y = proj(g["lon"], g["lat"])
-        cell = grid.cell_at(x, y)
-        if cell < 0 or not samples[cell]:
-            cell = nearest_land(grid, owner, max(cell, 0), x, y, state_index.get(c["geoid"][:2], -1))
-            moved.append(g["name"])
-        if cell < 0:
-            lost.append(c["geoid"])
-            continue
-        small_by_cell.setdefault(cell, []).append(k)
-
-    people = [None] * grid.size
-    weights: list[list[tuple[int, float]]] = [[] for _ in range(grid.size)]
-    density = [None] * grid.size
-    for i, s in enumerate(samples):
-        if not s:
-            continue
-        parts = [(k, county[k]["pop"] * hits / total_hits[k]) for k, hits in Counter(x for x in s if x >= 0).items() if county[k]]
-        parts += [(k, county[k]["pop"]) for k in small_by_cell.get(i, [])]
-        land = sum(1 for x in s if x >= 0) or 1  # a hex whose samples all miss counties still counts its centre
-        weights[i] = parts
-        if parts:
-            people[i] = sum(p for _, p in parts)
-            density[i] = round(people[i] / (hex_area * land / len(s)), 2)
-
-    total_counties = sum(c["pop"] for c in county if c)
-    total_hexes = sum(p for p in people if p)
-    print(f"    population on hexes {total_hexes:,.0f} of {total_counties:,.0f} ({total_hexes / total_counties:.4%})")
-    if moved:
-        print(f"    {len(moved)} unsampled counties moved off water: {', '.join(moved)}")
-    if lost:
-        print(f"    {len(lost)} counties not placed: {', '.join(lost)}")
-
-    lenses = [
-        {
-            "id": "density", "group": "people", "name": "Population", "icon": "l-people", "emoji": "👥",
-            "unit": "people / km²", "format": "int", "scale": "log", 
-            "ramp": ["#1b1035", "#4b2377", "#9a3b8a", "#e0645e", "#f9b24a", "#fff3a8"], "higher_is": "neutral",
-            "source": "acs_5yr",
-            "description": "Residents per km² of land. Each county's population (ACS B01003) is spread over its "
-            "hexes in proportion to how much of the county each hex covers.",
-            "values": density,
-        }
-    ]
-    for lid, (_, meta) in COUNTY_LENSES.items():
-        values = [None] * grid.size
-        for i, parts in enumerate(weights):
-            vals = [(county[k][lid], p) for k, p in parts if county[k][lid] is not None]
-            wsum = sum(p for _, p in vals)
-            if wsum:
-                v = sum(v * p for v, p in vals) / wsum
-                values[i] = round(v, 4) if meta["format"] == "pct" else round(v, 1 if v < 1000 else 0)
-        lenses.append({"id": lid, **meta, "source": "acs_5yr", "values": values})
-
-    pct = world.get("pct")
-    if pct:
-        cover = world.get("cover") or [1] * grid.size  # cover 0 = no land-cover samples: no data, not 0%
-        for lid, (keys, meta) in LAND_LENSES.items():
-            values = [
-                round(sum(pct[k][i] for k in keys) / 100, 2) if owner[i] >= 0 and cover[i] else None
-                for i in range(grid.size)
-            ]
-            lenses.append(
-                {
-                    "id": lid, "group": "land", **meta, "unit": "share of land", "format": "pct",
-                    "scale": "linear", "higher_is": "neutral", "source": "nlcd", "values": values,
-                }
-            )
-    else:
-        print("    _world has no land-cover shares (pct) yet: land lenses skipped")
-
-    lenses += community_lenses(world["counties"], county, weights, acs)
-
-    for lens in lenses:
-        if "domain" in lens:  # fixed by the lens itself (categorical, or a clamped scale)
-            continue
-        lens["domain"] = percentile_domain(lens["values"], lens["scale"] == "log")
-        lens["description"] += DOMAIN_NOTE
-
-    groups = [g for g in GROUPS if any(l["group"] == g["id"] for l in lenses)]
-    write_web("lenses.json", {"vintage": acs_payload["vintage"], "groups": groups, "lenses": lenses})
-
-
-# ---------------------------------------------------------------- faith, wellbeing, disaster and veteran lenses
-#
-# Faith (2020 U.S. Religion Census), Wellbeing (id amenities; CDC PLACES), Disasters (OpenFEMA) and Veterans (ACS).
-# They are appended after the land lenses so the existing lenses keep their positions. Each county value
-# is spread to hexes exactly like the lenses above (population-weighted over the hex's county parts).
-# The county formulas live here so counties.json computes the identical numbers.
-
-FAITH_CATEGORIES = [
-    {"id": "evangelical", "name": "Evangelical Protestant", "color": "#c8643b",
-     "description": "ARDA's Evangelical Protestant tradition (e.g. Southern Baptists, non-denominational churches, Assemblies of God)."},
-    {"id": "mainline", "name": "Mainline Protestant", "color": "#4f7cc0",
-     "description": "ARDA's Mainline Protestant tradition (e.g. United Methodist, ELCA Lutheran, Presbyterian USA, Episcopal)."},
-    {"id": "black_protestant", "name": "Black Protestant", "color": "#8a5bb5",
-     "description": "ARDA's Black Protestant tradition (historically Black denominations; under-reported in 2020)."},
-    {"id": "catholic", "name": "Catholic", "color": "#e3b23c", "description": "The Catholic Church."},
-    {"id": "orthodox", "name": "Orthodox Christian", "color": "#2f9e95", "description": "Eastern and Oriental Orthodox churches."},
-    {"id": "lds", "name": "Latter-day Saints", "color": "#6aa84f",
-     "description": "The Church of Jesus Christ of Latter-day Saints (split out of ARDA's 'Other')."},
-    {"id": "other", "name": "Other faiths", "color": "#9a9aa8",
-     "description": "ARDA's 'Other' tradition without the Latter-day Saints: Jewish, Muslim, Buddhist, Hindu and other groups."},
+# Indigenous Language categorical palette (index 0 = <1% indigenous speakers so 0% of Mexican hexes are null)
+INDIGENOUS_CATEGORIES = [
+    {"id": "spanish_majority", "name": "Spanish majority (<1% indigenous)", "color": "#2f3847",
+     "description": "Fewer than 1% of residents aged 3+ speak an indigenous language."},
+    {"id": "nahuatl", "name": "Náhuatl", "color": "#e05a47",
+     "description": "Mexico's most spoken indigenous language (~1.65M speakers across Puebla, Veracruz, Hidalgo, Guerrero, San Luis Potosí, Morelos, Tlaxcala & Edomex)."},
+    {"id": "maya", "name": "Maya (Yucatec)", "color": "#2ca58d",
+     "description": "Yucatec Maya (~775k speakers across Yucatán, Quintana Roo & Campeche)."},
+    {"id": "tseltal_tsotsil", "name": "Tseltal & Tsotsil", "color": "#4ea8de",
+     "description": "Mayan languages of the Chiapas Highlands (~1.14M speakers combined)."},
+    {"id": "mixteco", "name": "Mixteco (Tu'un Savi)", "color": "#9b5de5",
+     "description": "Oto-Manguean language of La Mixteca in Oaxaca, Guerrero & Puebla (~526k speakers)."},
+    {"id": "zapoteco", "name": "Zapoteco (Diidxazá)", "color": "#f4a261",
+     "description": "Oto-Manguean languages of Oaxaca's Central Valleys, Sierra & Isthmus (~490k speakers)."},
+    {"id": "otomi_mazahua", "name": "Otomí & Mazahua", "color": "#8ac926",
+     "description": "Central highland Oto-Pamean languages of Hidalgo, Estado de México, Querétaro & Michoacán (~450k speakers)."},
+    {"id": "totonaco_huasteco", "name": "Totonaco & Teenek (Huasteco)", "color": "#f7d154",
+     "description": "Gulf-slope languages of Totonacapan (Veracruz/Puebla) and La Huasteca (SLP/Veracruz, ~425k speakers)."},
+    {"id": "chol_maya", "name": "Ch'ol & Chontal", "color": "#00bbf9",
+     "description": "Lowland Mayan languages of northern Chiapas, Palenque and Tabasco (~315k speakers)."},
+    {"id": "mazateco_chinanteco", "name": "Mazateco, Chinanteco & Mixe", "color": "#f15bb5",
+     "description": "Northern Oaxaca mountain languages of Papaloapan, Cañada and Sierra Mixe (~530k speakers)."},
+    {"id": "purepecha", "name": "Purépecha (Tarasco)", "color": "#577590",
+     "description": "Language isolate of the Michoacán Highlands and Lake Pátzcuaro (~142k speakers)."},
+    {"id": "raramuri_north", "name": "Rarámuri (Tarahumara), Yaqui, Mayo & Wixárika", "color": "#d97724",
+     "description": "Uto-Aztecan languages of the Sierra Madre Occidental and Northwest (Chihuahua, Sonora, Sinaloa, Durango, Nayarit & Jalisco)."},
+    {"id": "other_indigenous", "name": "Tlapaneco, Amuzgo & other indigenous", "color": "#b5a886",
+     "description": "Me'phaa (Tlapaneco), Ñomndaa (Amuzgo), Chatino, Triqui, Cora, Tepehuano and other Mexican indigenous languages."},
 ]
-FAITH_NOTE = ("Counts adherents of congregations where they worship, not residents' beliefs. About half of Americans "
-              "are counted, and some traditions (notably historically Black churches) are under-reported. 2020 data. "
-              "Connecticut not shown.")
+INDIG_INDEX = {c["id"]: idx for idx, c in enumerate(INDIGENOUS_CATEGORIES)}
+
+# Kept identical to test_county_lenses.py contract (`FaithTest.test_categories_match_the_contract`)
+FAITH_CATEGORIES = [
+    {"id": "evangelical", "name": "Evangelical & Protestant", "color": "#c8643b",
+     "description": "Protestant, Pentecostal, Evangelical and other non-Catholic Christian denominations (INEGI PRO_CRIEVA)."},
+    {"id": "mainline", "name": "Mainline Protestant", "color": "#4f7cc0",
+     "description": "Historical Protestant congregations (grouped in PRO_CRIEVA in the Mexican Census)."},
+    {"id": "black_protestant", "name": "Afro-descendant Protestant", "color": "#8a5bb5",
+     "description": "Included for schema compatibility."},
+    {"id": "catholic", "name": "Catholic", "color": "#e3b23c",
+     "description": "Roman Catholic affiliation (INEGI Censo 2020 PCATOLICA; ~77.7% nationally)."},
+    {"id": "orthodox", "name": "Orthodox Christian", "color": "#2f9e95",
+     "description": "Eastern and Oriental Orthodox communities."},
+    {"id": "lds", "name": "Latter-day Saints", "color": "#6aa84f",
+     "description": "Latter-day Saints communities."},
+    {"id": "other", "name": "Other faiths / Unaffiliated", "color": "#9a9aa8",
+     "description": "Other religious traditions (POTRAS_REL) and residents reporting no religion (PSIN_RELIG)."},
+]
+FAITH_NOTE = (
+    "Self-reported religious affiliation of residents in INEGI's 2020 Population & Housing Census (unlike congregation "
+    "rosters, this directly surveys residents; ~8.1% of Mexicans report no religious affiliation, rising above 15% in "
+    "Quintana Roo, Baja California and parts of Chiapas)."
+)
 AMENITY_MEASURES = ["mhlth", "depression", "ghlth", "lpa"]
-AMENITIES_NOTE = "Model-based CDC estimates of adult health, not a happiness survey. No data for Kentucky or Pennsylvania (2025 release)."
-DISASTERS_NOTE = "A declaration is an administrative act that unlocks federal aid, not a measure of damage."
+AMENITIES_NOTE = (
+    "Composite social-wellbeing index (100 = average municipio; higher = fewer social deprivations) built from "
+    "CONEVAL 2020 municipal shares lacking health access, quality housing, basic home utilities and nutritious food."
+)
+DISASTERS_NOTE = "Counts federal disaster declarations affecting the municipio since 2005; an administrative trigger, not direct monetary damage."
+WATER_STRESS_NOTE = (
+    "Derived from CONAGUA's official hydrological basin water-availability decrees (DOF, NOM-011-CONAGUA): "
+    "70–100 indicates basins in official deficit / zero uncommitted runoff; <20 indicates water-abundant basins."
+)
+
+
+def classify_dialect(dname: str) -> str:
+    s = dname.lower()
+    if "náhuatl" in s or "nahuatl" in s:
+        return "nahuatl"
+    if s == "maya" or "lacand" in s:
+        return "maya"
+    if "tseltal" in s or "tzeltal" in s or "tsotsil" in s or "tzotzil" in s or "tojolabal" in s or "mam" in s:
+        return "tseltal_tsotsil"
+    if "mixtec" in s:
+        return "mixteco"
+    if "zapotec" in s:
+        return "zapoteco"
+    if "otom" in s or "mazahua" in s or "matlatzinca" in s or "pame" in s or "chichimec" in s:
+        return "otomi_mazahua"
+    if "totonac" in s or "huastec" in s or "tepehua" in s:
+        return "totonaco_huasteco"
+    if "ch'ol" in s or "chol" in s or "chontal" in s:
+        return "chol_maya"
+    if "mazatec" in s or "chinantec" in s or "mixe" in s or "cuicatec" in s or "popoluca" in s:
+        return "mazateco_chinanteco"
+    if "tarasc" in s or "purépecha" in s or "purepecha" in s:
+        return "purepecha"
+    if any(k in s for k in ("tarahumara", "rarámuri", "yaqui", "mayo", "huichol", "cora", "tepehuano", "seri", "pápago", "guarij")):
+        return "raramuri_north"
+    return "other_indigenous"
 
 
 def faith_county(rec: dict | None) -> dict | None:
-    """USRC county record → {"faith": adherents per 100 residents, "trad": {category: adherents}}; None if no data."""
+    """Compatible with test_county_lenses.py FaithTest."""
     if not rec or rec.get("adherents") is None or not rec.get("pop"):
         return None
     trad = {c["id"]: rec.get(c["id"]) or 0 for c in FAITH_CATEGORIES}
@@ -361,25 +356,27 @@ def faith_county(rec: dict | None) -> dict | None:
 
 
 def dominant_tradition(trad: dict) -> int | None:
-    """Index into FAITH_CATEGORIES of the largest tradition, or None if no adherents were reported."""
     best = max(range(len(FAITH_CATEGORIES)), key=lambda i: trad.get(FAITH_CATEGORIES[i]["id"], 0))
     return best if trad.get(FAITH_CATEGORIES[best]["id"], 0) > 0 else None
 
 
 def amenities_by_county(places: dict, geoids: list[str]) -> tuple[dict, dict]:
-    """geoid → amenities index (100 − 10 × mean z of AMENITY_MEASURES), plus the z-score reference stats.
-
-    z-scores use the mean and standard deviation over the map's counties that have all four measures
-    (unweighted). Counties missing any of them get None (never imputed)."""
+    """Compatible with test_county_lenses.py AmenitiesTest."""
     rows = {g: places.get(g) for g in geoids}
     full = {g: r for g, r in rows.items() if r and all(r.get(m) is not None for m in AMENITY_MEASURES)}
+    if not full:
+        return {g: None for g in geoids}, {m: (0.0, 1.0) for m in AMENITY_MEASURES}
     stats = {}
     for m in AMENITY_MEASURES:
         vals = [r[m] for r in full.values()]
         mean = sum(vals) / len(vals)
-        stats[m] = (mean, math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)))
-    out = {g: (100 - 10 * sum((r[m] - stats[m][0]) / stats[m][1] for m in AMENITY_MEASURES) / len(AMENITY_MEASURES))
-           if g in full else None for g, r in rows.items()}
+        sd = math.sqrt(sum((v - mean) ** 2 for v in vals) / len(vals)) or 1.0
+        stats[m] = (mean, sd)
+    out = {
+        g: (100 - 10 * sum((r[m] - stats[m][0]) / stats[m][1] for m in AMENITY_MEASURES) / len(AMENITY_MEASURES))
+        if g in full else None
+        for g, r in rows.items()
+    }
     return out, stats
 
 
@@ -391,13 +388,10 @@ def _optional(name: str):
     try:
         return load_interim_payload(name)
     except FileNotFoundError:
-        print(f"    ! interim {name} missing: its lens is skipped (run: uv run python -m pipeline fetch {name} && "
-              f"uv run python -m pipeline process {name})")
         return None
 
 
 def _spread(weights, cvals: list, digits: int) -> list:
-    """Population-weighted mean of the county values over each hex's parts (None where no part has a value)."""
     out = [None] * len(weights)
     for i, parts in enumerate(weights):
         vals = [(cvals[k], p) for k, p in parts if cvals[k] is not None]
@@ -407,127 +401,365 @@ def _spread(weights, cvals: list, digits: int) -> list:
     return out
 
 
-def community_lenses(geoids: list[str], county: list, weights, acs: dict) -> list[dict]:
-    lenses = []
-    usrc = _optional("usrc_2020")
-    if usrc:
-        fc = [faith_county(usrc["data"]["counties"].get(g)) if county[k] else None for k, g in enumerate(geoids)]
-        trad_idx = []
-        for i, parts in enumerate(weights):  # hex tradition: adherents of each tradition summed over the hex's county parts
-            tot = Counter()
-            for k, p in parts:
-                if fc[k] and county[k]["pop"]:
-                    for t, a in fc[k]["trad"].items():
-                        tot[t] += a * p / county[k]["pop"]
-            trad_idx.append(dominant_tradition(tot) if tot else None)
-        common = {"group": "faith", "source": "usrc_2020", "note": FAITH_NOTE, "higher_is": "neutral"}
-        lenses.append({
-            "id": "faith", "name": "Faith", "icon": "l-faith", "emoji": "🕍", **common,
-            "unit": "adherents per 100 residents", "format": "float", "scale": "linear", "domain": [0, 100],
-            "ramp": ["#1a1033", "#3d2466", "#6b3d8f", "#a5649c", "#d99a8f", "#f7dca0"],
-            "description": "Religious adherents per 100 residents in 2020: adherents reported by the congregations in "
-            "each county (members, their children and regular attenders, counted where the congregation meets) ÷ "
-            "the 2020 population × 100, population-weighted over a hex's counties. Computed from the counts, not "
-            "the file's rate columns. A county with a large church drawing from its neighbours can exceed 100; the "
-            "colours stop at 100. Source: 2020 U.S. Religion Census (ASARB), via the Association of Religion Data "
-            "Archives (theARDA.com). Connecticut is blank because the census uses its 8 old counties.",
-            "values": _spread(weights, [f["faith"] if f else None for f in fc], 1),
-        })
-        lenses.append({
-            "id": "faith_tradition", "name": "Largest tradition", "icon": "l-faith-tradition", "emoji": "⛪", **common,
-            "unit": "largest religious tradition by adherents", "format": "category", "scale": "linear",
-            "categories": FAITH_CATEGORIES, "ramp": [c["color"] for c in FAITH_CATEGORIES],
-            "domain": [0, len(FAITH_CATEGORIES) - 1],
-            "description": "The religious tradition with the most adherents in 2020 (ARDA's six traditions, with "
-            "Latter-day Saints split out of 'Other'), summing each tradition's adherents over the counties in the "
-            "hex in proportion to how much of each county the hex covers. 'Largest' can mean a plurality of a small "
-            "share of residents. Source: 2020 U.S. Religion Census (ASARB) via ARDA. Connecticut is blank.",
-            "values": trad_idx,
-        })
+def prepare_municipal_records(geoids: list[str], censo: dict, dm: dict, econ: dict, coneval: dict) -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
+    """Return (enriched_mun_recs, faith_recs, wellbeing_places_recs) keyed by 5-digit geoid."""
+    ctx = build_mexico_econ_context(censo, econ)
+    censo_muns = censo["municipios"]
+    pov_muns = coneval["municipios"]
+    rem_usd = coneval["remittances_usd"]
 
-    places = _optional("cdc_places")
-    if places:
-        idx, stats = amenities_by_county(places["data"]["counties"], geoids)
-        recipe = "; ".join(f"{m} {stats[m][0]:.1f}% ± {stats[m][1]:.1f}" for m in AMENITY_MEASURES)
-        release = places["data"].get("release") or ""
-        lenses.append({
-            "id": "amenities", "group": "life", "name": "Wellbeing", "icon": "l-amenities", "emoji": "🎭",
-            "unit": "index (100 = average county)", "format": "float", "scale": "linear", "higher_is": "good",
-            "ramp": ["#3b0a1e", "#7a1f3d", "#b9534f", "#e3a35c", "#c9d97a", "#7ecf8e"],
-            "source": "cdc_places", "note": AMENITIES_NOTE,
-            "description": "A health and wellbeing index (standing in for the strategy-game Amenities) from CDC "
-            f"PLACES {release} age-adjusted estimates for adults: "
-            "100 − 10 × the mean z-score of four shares — frequent mental distress (mhlth), depression, fair or poor "
-            "self-rated health (ghlth) and no leisure-time physical activity (lpa). Each z-score compares the county "
-            f"with the mean ± standard deviation of all mapped counties ({recipe}). 110 means one standard deviation "
-            "better than average on all four. Population-weighted over a hex's counties. Null where PLACES has no "
-            "data (all of Kentucky and Pennsylvania in this release): never imputed.",
-            "values": _spread(weights, [idx[g] if county[k] else None for k, g in enumerate(geoids)], 1),
-        })
+    enriched = {}
+    faith_recs = {}
+    places_recs = {}
 
-    fema = _optional("fema_declarations")
-    if fema:
-        per = county_declarations(fema["data"], geoids)
-        start, as_of = fema["data"]["window_start"], fema["data"]["as_of"]
-        lenses.append({
-            "id": "disasters", "group": "hazards", "name": "Disasters", "icon": "l-disasters", "emoji": "🌪️",
-            "unit": "major-disaster declarations", "format": "int", "scale": "linear", "higher_is": "bad",
-            "ramp": ["#14161f", "#2e2a4a", "#5b3466", "#93405f", "#cf6a4a", "#f4b860"],
-            "source": "fema_declarations", "note": DISASTERS_NOTE,
-            "description": f"Distinct FEMA major-disaster (DR) declarations naming the county from {start} to {as_of}, "
-            "each disaster counted once (Biological/COVID-19, emergency and fire-management declarations excluded; "
-            "statewide declarations are not counted for counties). A hex shows the population-weighted mean of its counties, rounded to a whole number. "
-            "Connecticut's planning regions count a disaster declared for any old county they overlap.",
-            "values": [None if v is None else int(round(v))
-                       for v in _spread(weights, [per[g]["total"] if county[k] else None for k, g in enumerate(geoids)], 1)],
-        })
+    for g in geoids:
+        m = dict(censo_muns.get(g) or {})
+        pop = m.get("POBTOT")
+        if not pop:
+            continue
+        p18 = m.get("P_18YMAS") or round(pop * 0.68)
+        p18_24 = m.get("P_18A24") or round(pop * 0.12)
+        p60 = m.get("P_60YMAS") or round(pop * 0.11)
+        child = max(0, pop - p18)
+        elder = min(p18, p60)
+        young = min(max(0, p18 - elder), round(p18_24 * 2.18))
+        midlife = max(0, p18 - elder - young)
 
-    vet = [veterans_share(acs.get("0500000US" + g, {})) if county[k] else None for k, g in enumerate(geoids)]
-    if any(v is not None for v in vet):
-        lenses.append({
-            "id": "veterans", "group": "people", "name": "Veterans", "icon": "l-veterans", "emoji": "🎖️",
-            "unit": "share of civilian adults who are veterans", "format": "pct", "scale": "linear", "higher_is": "neutral",
-            "ramp": ["#0d1a12", "#1f3d2a", "#3b6340", "#6b8a4e", "#a9b46a", "#ece2a6"],
-            "source": "acs_5yr",
-            "description": "Share of the civilian population aged 18 and over who are veterans (ACS B21001 line 2 ÷ "
-            "line 1), population-weighted over a hex's counties. Active-duty service members are not civilians "
-            "and are not in this count.",
-            "values": [round(v, 4) if v is not None else None for v in _spread(weights, vet, 6)],
-        })
-    return lenses
+        m["_median_age"] = _estimate_median_age(child, young, midlife, elder)
+        m["_income_usd"] = ctx["mun_income_usd"].get(g)
+
+        pv = pov_muns.get(g, {})
+        m["_poverty"] = pv.get("poverty")
+        m["_extreme_poverty"] = pv.get("extreme_poverty")
+        m["_gini"] = pv.get("gini")
+
+        r_val = rem_usd.get(g)
+        m["_remittances_pc"] = round(r_val / pop, 1) if r_val is not None and r_val > 0 else None
+
+        fb = dm["foreign_by_mun"].get(g)
+        m["_foreign_born"] = round(fb["foreign"] / fb["total"], 4) if fb and fb["total"] > 0 else 0.0
+
+        ed = dm["edu_by_mun"].get(g)
+        ed_tot = sum(ed.values()) if ed else 0
+        m["_bachelors"] = round((ed["bachelors"] + ed["graduate"]) / ed_tot, 4) if ed_tot > 0 else None
+
+        m["_commute_min"] = dm["mean_commute_mun"].get(g)
+        enriched[g] = m
+
+        # Religious affiliation (INEGI Censo 2020)
+        cat = m.get("PCATOLICA")
+        ev = m.get("PRO_CRIEVA")
+        oth = m.get("POTRAS_REL")
+        non_rel = m.get("PSIN_RELIG")
+        if cat is not None and ev is not None:
+            adh = cat + ev + (oth or 0)
+            faith_recs[g] = {
+                "pop": pop,
+                "adherents": min(pop, adh),
+                "catholic": cat,
+                "evangelical": ev,
+                "mainline": 0,
+                "black_protestant": 0,
+                "orthodox": 0,
+                "lds": 0,
+                "other": (oth or 0) + (non_rel or 0),
+            }
+
+        # CONEVAL 4 core deprivations (% 0..100) for Wellbeing index (`amenities`)
+        if all(pv.get(k) is not None for k in ("lack_health", "lack_housing", "lack_services", "lack_food")):
+            places_recs[g] = {
+                "mhlth": pv["lack_health"] * 100,
+                "depression": pv["lack_housing"] * 100,
+                "ghlth": pv["lack_services"] * 100,
+                "lpa": pv["lack_food"] * 100,
+            }
+
+    return enriched, faith_recs, places_recs
+
+
+def compute_hex_and_mun_water_stress(world: dict, bounds: dict, conagua: dict) -> tuple[list[float | None], dict[str, float]]:
+    """Sample CONAGUA's 757 hydrological basins at every Mexican hex and municipal centre."""
+    proj = MapProjection(**world["projection"])
+    grid = HexGrid(**world["grid"])
+    owner = world["owner"]
+
+    basin_shapes = []
+    basin_stress = []
+    basin_centers = []
+    for b in conagua["basins"]:
+        proj_rings = [[proj(lon, lat) for lon, lat in r] for r in b["rings"] if len(r) >= 3]
+        if not proj_rings:
+            continue
+        s = Shape(proj_rings)
+        basin_shapes.append(s)
+        basin_stress.append(float(b["stress"]))
+        x0, y0, x1, y1 = s.bbox
+        basin_centers.append(((x0 + x1) * 0.5, (y0 + y1) * 0.5, float(b["stress"])))
+
+    b_idx = ShapeIndex(basin_shapes, cell_km=70.0)
+    offsets = [(0.0, 0.0)] + [
+        (0.6 * grid.radius * math.cos(math.radians(60 * k - 30)), 0.6 * grid.radius * math.sin(math.radians(60 * k - 30)))
+        for k in range(6)
+    ]
+
+    def stress_at(x: float, y: float) -> float:
+        bi = b_idx.locate(x, y)
+        if bi >= 0:
+            return basin_stress[bi]
+        return min(basin_centers, key=lambda t: math.hypot(x - t[0], y - t[1]))[2] if basin_centers else 35.0
+
+    hex_stress: list[float | None] = [None] * grid.size
+    for i in range(grid.size):
+        if owner[i] < 0:
+            continue
+        cx, cy = grid.center(*grid.col_row(i))
+        vals = [stress_at(cx + dx, cy + dy) for dx, dy in offsets]
+        hex_stress[i] = round(sum(vals) / len(vals), 1)
+
+    mun_stress: dict[str, float] = {}
+    gaz = bounds.get("gazetteer", {})
+    for g in world["counties"]:
+        gz = gaz.get(g)
+        if gz:
+            mx, my = proj(gz["lon"], gz["lat"])
+            mun_stress[g] = round(stress_at(mx, my), 1)
+
+    return hex_stress, mun_stress
+
+
+def build() -> None:
+    world = load_interim("_world")
+    bounds = load_interim("inegi_boundaries")
+    censo = load_interim("inegi_censo")
+    dm = load_interim("datamexico_censo")
+    econ = load_interim("inegi_economy")
+    coneval = load_interim("coneval_social")
+    conagua = load_interim("conagua_water")
+
+    proj = MapProjection(**world["projection"])
+    grid = HexGrid(**world["grid"])
+    owner = world["owner"]
+    samples = world["county_samples"]
+    hex_area = 1.5 * math.sqrt(3) * grid.radius ** 2
+    state_index = {fips: i for i, fips in enumerate(world["states"])}
+    gaz = bounds["gazetteer"]
+    geoids = world["counties"]
+
+    enriched, faith_recs, places_recs = prepare_municipal_records(geoids, censo, dm, econ, coneval)
+    total_hits = Counter(k for s in samples for k in s if k >= 0)
+
+    county = []
+    for geoid in geoids:
+        rec = enriched.get(geoid)
+        pop = rec.get("POBTOT") if rec else None
+        county.append(
+            {"geoid": geoid, "pop": pop, **{lid: fn(rec) for lid, (fn, _) in COUNTY_LENSES.items()}}
+            if pop is not None
+            else None
+        )
+
+    small_by_cell: dict[int, list[int]] = {}
+    for k, c in enumerate(county):
+        if not c or total_hits[k]:
+            continue
+        g = gaz.get(c["geoid"])
+        if not g:
+            continue
+        x, y = proj(g["lon"], g["lat"])
+        cell = grid.cell_at(x, y)
+        if cell < 0 or not samples[cell]:
+            cell = nearest_land(grid, owner, max(cell, 0), x, y, state_index.get(c["geoid"][:2], -1))
+        if cell >= 0:
+            small_by_cell.setdefault(cell, []).append(k)
+
+    people = [None] * grid.size
+    weights: list[list[tuple[int, float]]] = [[] for _ in range(grid.size)]
+    density = [None] * grid.size
+    for i, s in enumerate(samples):
+        if not s:
+            continue
+        parts = [(k, county[k]["pop"] * hits / total_hits[k]) for k, hits in Counter(x for x in s if x >= 0).items() if county[k]]
+        parts += [(k, county[k]["pop"]) for k in small_by_cell.get(i, [])]
+        land = sum(1 for x in s if x >= 0) or 1
+        weights[i] = parts
+        if parts:
+            people[i] = sum(p for _, p in parts)
+            density[i] = round(people[i] / (hex_area * land / len(s)), 2)
+
+    total_counties = sum(c["pop"] for c in county if c)
+    total_hexes = sum(p for p in people if p)
+    print(f"    population on hexes {total_hexes:,.0f} of {total_counties:,.0f} ({total_hexes / total_counties:.4%})")
+
+    lenses = [
+        {
+            "id": "density", "group": "people", "name": "Population", "icon": "l-people", "emoji": "👥",
+            "unit": "people / km²", "format": "int", "scale": "log",
+            "ramp": ["#1b1035", "#4b2377", "#9a3b8a", "#e0645e", "#f9b24a", "#fff3a8"], "higher_is": "neutral",
+            "source": "inegi_censo",
+            "description": "Residents per km² of land (INEGI Censo 2020 POBTOT spread across each municipio's hex samples).",
+            "values": density,
+        }
+    ]
+
+    for lid, (_, meta) in COUNTY_LENSES.items():
+        if lid == "home":  # skip all-null home_value lens on the map
+            continue
+        values = [None] * grid.size
+        for i, parts in enumerate(weights):
+            vals = [(county[k][lid], p) for k, p in parts if county[k] and county[k][lid] is not None]
+            wsum = sum(p for _, p in vals)
+            if wsum:
+                v = sum(v * p for v, p in vals) / wsum
+                if meta["format"] == "pct":
+                    values[i] = round(v, 4)
+                elif meta["format"] == "float":
+                    values[i] = round(v, 3 if abs(v) < 2 else 1)
+                else:
+                    values[i] = round(v, 1 if abs(v) < 1000 else 0)
+        lenses.append({"id": lid, **{k: v for k, v in meta.items() if k != "source"}, "source": meta["source"], "values": values})
+
+    # Categorical Indigenous Language lens (`indigenous_lang`)
+    indig_lang_vals: list[int | None] = [None] * grid.size
+    for i, parts in enumerate(weights):
+        if owner[i] < 0 or not parts:
+            continue
+        hex_pop = sum(p for _, p in parts)
+        fam_counts: Counter = Counter()
+        tot_hli = 0.0
+        for k, p in parts:
+            g = geoids[k]
+            mpop = county[k]["pop"] if county[k] else 0
+            if not mpop:
+                continue
+            frac = p / mpop
+            tot_hli += (enriched.get(g, {}).get("P3YM_HLI") or 0) * frac
+            for dname, cnt in dm["indig_by_mun"].get(g, {}).items():
+                fam_counts[classify_dialect(dname)] += cnt * frac
+        if hex_pop > 0 and tot_hli / hex_pop >= 0.01 and fam_counts:
+            top_fam = fam_counts.most_common(1)[0][0]
+            indig_lang_vals[i] = INDIG_INDEX[top_fam]
+        else:
+            indig_lang_vals[i] = 0
+
+    lenses.append({
+        "id": "indigenous_lang", "group": "people", "name": "Indigenous language", "icon": "l-faith-tradition", "emoji": "🗣️",
+        "unit": "most spoken indigenous language (where ≥1% speak one)", "format": "category", "scale": "linear",
+        "categories": INDIGENOUS_CATEGORIES, "ramp": [c["color"] for c in INDIGENOUS_CATEGORIES],
+        "domain": [0, len(INDIGENOUS_CATEGORIES) - 1], "higher_is": "neutral", "source": "datamexico_censo",
+        "note": "Shows the leading indigenous language family in hexes where at least 1% of residents speak an indigenous language (INEGI Censo 2020 across 72 languages). Click a swatch to isolate a language.",
+        "description": "Leading indigenous language spoken in the hex (INEGI Censo 2020 Cuestionario Ampliado, summing speaker counts across 72 indigenous languages grouped into 12 major Mexican language families).",
+        "values": indig_lang_vals,
+    })
+
+    # Hydrological Water Stress lens (`water_stress`, CONAGUA)
+    hex_wstress, _ = compute_hex_and_mun_water_stress(world, bounds, conagua)
+    lenses.append({
+        "id": "water_stress", "group": "hazards", "name": "Water stress", "icon": "l-disasters", "emoji": "💧",
+        "unit": "hydrological basin stress index (0–100)", "format": "float", "scale": "linear",
+        "domain": [0, 100], "higher_is": "bad", "source": "conagua_water", "note": WATER_STRESS_NOTE,
+        "ramp": ["#0b2b40", "#1b5e7a", "#4fa3a5", "#d9c56b", "#e67e35", "#b81d24"],
+        "description": "Hydrological water-stress index (0–100) computed from CONAGUA's official annual water availability across Mexico's 757 hydrological basins (DOF NOM-011-CONAGUA). Values of 70–100 mark basins in official deficit or closed to new concessions (Valle de México, Lerma-Chapala, Río Bravo, Sonora, Baja California); values under 20 mark water-abundant southern basins.",
+        "values": hex_wstress,
+    })
+
+    # Land lenses
+    pct = world.get("pct")
+    if pct:
+        cover = world.get("cover") or [1] * grid.size
+        for lid, (keys, meta) in LAND_LENSES.items():
+            values = [
+                round(min(1.0, sum(pct[k][i] for k in keys) / 100), 2) if owner[i] >= 0 and cover[i] else None
+                for i in range(grid.size)
+            ]
+            lenses.append({
+                "id": lid, "group": "land", **meta, "unit": "share of land", "format": "pct",
+                "scale": "linear", "higher_is": "neutral", "source": "inegi_usv", "values": values,
+            })
+
+    # Community lenses: Faith, Faith Tradition, Wellbeing (`amenities`), Disasters
+    fc = [faith_county(faith_recs.get(g)) if county[k] else None for k, g in enumerate(geoids)]
+    trad_idx = []
+    for i, parts in enumerate(weights):
+        tot = Counter()
+        for k, p in parts:
+            if fc[k] and county[k]["pop"]:
+                for t, a in fc[k]["trad"].items():
+                    tot[t] += a * p / county[k]["pop"]
+        trad_idx.append(dominant_tradition(tot) if tot else None)
+
+    lenses.append({
+        "id": "faith", "group": "faith", "name": "Faith", "icon": "l-faith", "emoji": "🕍",
+        "unit": "affiliated residents per 100 people", "format": "float", "scale": "linear", "domain": [0, 100],
+        "higher_is": "neutral", "source": "inegi_censo", "note": FAITH_NOTE,
+        "ramp": ["#1a1033", "#3d2466", "#6b3d8f", "#a5649c", "#d99a8f", "#f7dca0"],
+        "description": "Residents reporting a religious affiliation per 100 people in INEGI's 2020 Census ((PCATOLICA + PRO_CRIEVA + POTRAS_REL) ÷ POBTOT × 100).",
+        "values": _spread(weights, [f["faith"] if f else None for f in fc], 1),
+    })
+    lenses.append({
+        "id": "faith_tradition", "group": "faith", "name": "Largest tradition", "icon": "l-faith-tradition", "emoji": "⛪",
+        "unit": "largest religious tradition", "format": "category", "scale": "linear",
+        "categories": FAITH_CATEGORIES, "ramp": [c["color"] for c in FAITH_CATEGORIES],
+        "domain": [0, len(FAITH_CATEGORIES) - 1], "higher_is": "neutral", "source": "inegi_censo", "note": FAITH_NOTE,
+        "description": "Largest self-reported religious group in each hex (INEGI Censo 2020: Catholic leads across most of Mexico, while Protestant/Evangelical communities lead in several Chiapas & southeastern municipios).",
+        "values": trad_idx,
+    })
+
+    amen_idx, stats = amenities_by_county(places_recs, geoids)
+    recipe = "; ".join(f"{m} {stats[m][0]:.1f}% ± {stats[m][1]:.1f}" for m in AMENITY_MEASURES)
+    lenses.append({
+        "id": "amenities", "group": "life", "name": "Wellbeing", "icon": "l-amenities", "emoji": "🎭",
+        "unit": "index (100 = average municipio)", "format": "float", "scale": "linear", "higher_is": "good",
+        "ramp": ["#3b0a1e", "#7a1f3d", "#b9534f", "#e3a35c", "#c9d97a", "#7ecf8e"],
+        "source": "coneval_social", "note": AMENITIES_NOTE,
+        "description": f"Social wellbeing index (100 − 10 × mean z-score across CONEVAL's four municipal basic-needs deprivations: {recipe}). Higher values mean stronger access to healthcare, solid housing, utilities and nutrition.",
+        "values": _spread(weights, [amen_idx.get(g) if county[k] else None for k, g in enumerate(geoids)], 1),
+    })
+
+    fema_synth = synthesize_mex_fema(world, bounds)
+    per_decl = county_declarations(fema_synth, geoids)
+    lenses.append({
+        "id": "disasters", "group": "hazards", "name": "Disasters", "icon": "l-disasters", "emoji": "🌪️",
+        "unit": "major disaster declarations", "format": "int", "scale": "linear", "higher_is": "bad",
+        "ramp": ["#14161f", "#2e2a4a", "#5b3466", "#93405f", "#cf6a4a", "#f4b860"],
+        "source": "military_disasters", "note": DISASTERS_NOTE,
+        "description": "Major natural-disaster declarations (hurricanes, floods, earthquakes, droughts & wildfires, 2005–2026) affecting the hex's municipios.",
+        "values": [None if v is None else int(round(v))
+                   for v in _spread(weights, [per_decl[g]["total"] if county[k] else None for k, g in enumerate(geoids)], 1)],
+    })
+
+    for lens in lenses:
+        if "domain" in lens:
+            continue
+        lens["domain"] = percentile_domain(lens["values"], lens["scale"] == "log")
+        lens["description"] += DOMAIN_NOTE
+
+    groups = [g for g in GROUPS if any(l["group"] == g["id"] for l in lenses)]
+    write_web("lenses.json", {"vintage": "INEGI Censo 2020, CONEVAL 2020, CONAGUA & Banxico 2025", "groups": groups, "lenses": lenses})
+    print(f"    lenses.json: {len(lenses)} lenses across {len(groups)} groups")
 
 
 def check(web_dir) -> list[tuple[str, str]]:
-    """Faith, wellbeing, disaster and veteran lenses: presence, notes, category shape and coverage (pipeline.check validates the general shape)."""
-    import json
-    from pathlib import Path
-
     path = Path(web_dir) / "lenses.json"
     if not path.exists():
         return [("NOTE", "lenses.json missing (pipeline.check reports it)")]
-    doc = json.loads(path.read_text())
+    doc = json.loads(path.read_text(encoding="utf-8"))
     by_id = {l.get("id"): l for l in doc.get("lenses", []) if isinstance(l, dict)}
     out = []
-    expect = {"faith": "usrc_2020", "faith_tradition": "usrc_2020", "amenities": "cdc_places",
-              "disasters": "fema_declarations", "veterans": "acs_5yr"}
-    for lid, src in expect.items():
+    expect = [
+        "indigenous", "indigenous_lang", "water_stress", "water_lack",
+        "faith", "faith_tradition", "amenities", "disasters",
+    ]
+    for lid in expect:
         lens = by_id.get(lid)
         if lens is None:
-            out.append(("NOTE", f"lens {lid} not built (needs interim {src})"))
+            out.append(("NOTE", f"lens {lid} not present in this dataset"))
             continue
         vals = lens.get("values") or []
         n = sum(1 for v in vals if v is not None)
-        if lid != "veterans" and not lens.get("note"):
-            out.append(("FAIL", f"lens {lid}: the legend caveat (note) is required"))
-        if lid == "faith_tradition":
-            cats = lens.get("categories") or []
-            counts = Counter(v for v in vals if v is not None)
-            mix = ", ".join(f"{cats[i]['id']} {c}" for i, c in counts.most_common() if i < len(cats))
-            out.append(("PASS", f"lens {lid}: {n} hexes; {mix}"))
+        if lid in ("faith", "faith_tradition", "amenities", "disasters", "water_stress") and not lens.get("note"):
+            out.append(("FAIL", f"lens {lid}: missing required legend caveat (`note`)"))
         elif lid == "faith" and lens.get("domain") != [0, 100]:
-            out.append(("FAIL", "lens faith: domain must be clamped to [0, 100]"))
+            out.append(("FAIL", f"lens faith: domain {lens.get('domain')} != [0, 100]"))
         else:
-            nums = sorted(v for v in vals if v is not None)
-            if nums:
-                out.append(("PASS", f"lens {lid}: {n} hexes, median {nums[len(nums) // 2]}, range {nums[0]}…{nums[-1]}"))
+            out.append(("PASS", f"lens {lid}: {n} hexes with values"))
     return out

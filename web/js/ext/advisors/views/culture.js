@@ -7,13 +7,20 @@ import { createTable } from "../core/table.js";
 import { section, tiles, segmented, mapPicker, sourcesHtml } from "../core/view.js";
 import { rowsHighlight } from "../core/data.js";
 import { frameBox, focusPoint } from "../core/frame.js";
+import { tr } from "../../../i18n.js";
 
 const KIND = {
-  natural: { label: "Nature", color: "#6aa84f" },
+  natural: { label: "Nature (CONANP)", color: "#6aa84f" },
+  monument: { label: "Pre-Hispanic (INAH)", color: "#e8984c" },
   university: { label: "Universities", color: "#4a86d6" },
-  landmark: { label: "Landmarks", color: "#e0b54c" },
+  landmark: { label: "Landmarks & Museums", color: "#e0b54c" },
 };
-const RULE_TITLE = { national_park: "National parks", park_unit: "Other park units", research_university: "Research universities", landmark: "Landmarks" };
+const RULE_TITLE = {
+  national_park: "CONANP National Parks & Reserves",
+  park_unit: "INAH Pre-Hispanic Archaeological Zones",
+  research_university: "Research Universities (ANUIES)",
+  landmark: "National Landmarks & Museums",
+};
 const DIS_COLOR = { hurricane: "#4f9ad6", flood: "#2fa4b8", fire: "#e8774a", severe_storm: "#9a7bc9", winter: "#c9dcef", other: "#9a9aa8" };
 
 export async function mount(ctx) {
@@ -37,11 +44,11 @@ export async function mount(ctx) {
   el.appendChild(tileEl);
   const drawTiles = (dis) => {
     tileEl.innerHTML = tiles([
-      { label: "Wonders", value: int(wonders.length), sub: (() => { const byRule = (...ids) => wonders.filter((w) => ids.includes(w.rule)).length; return `${byRule("national_park", "park_unit")} park units · ${byRule("research_university")} universities · ${byRule("landmark")} landmarks`; })() },
-      { label: "Park visits", value: count3(won?.national?.park_visits), sub: `all NPS units, ${won?.national?.park_visits_year || ""}` },
+      { label: tr("Wonders", "Maravillas"), value: int(wonders.length), sub: (() => { const byRule = (...ids) => wonders.filter((w) => ids.includes(w.rule)).length; return `${byRule("national_park")} CONANP · ${byRule("park_unit")} INAH · ${byRule("research_university")} univ. · ${byRule("landmark")} landmarks`; })() },
+      { label: tr("INAH visits", "Visitas INAH"), value: count3(won?.national?.park_visits), sub: `zonas & museos, ${won?.national?.park_visits_year || ""}` },
       dis?.noaa?.national
-        ? { label: "$1B+ disasters", value: int(dis.noaa.national.events), sub: `${dis.noaa.years?.join("–") || ""} · ${money(dis.noaa.national.cost_usd)}` }
-        : { label: "Adherents ≈", value: fin(adherents) ? `${adherents.toFixed(0)} / 100` : "–", sub: "residents, 2020 congregations" },
+        ? { label: tr("Major disasters", "Grandes desastres"), value: int(dis.noaa.national.events), sub: `${dis.noaa.years?.join("–") || ""} · ${money(dis.noaa.national.cost_usd)}` }
+        : { label: tr("Affiliated ≈", "Creyentes ≈"), value: fin(adherents) ? `${adherents.toFixed(0)} / 100` : "–", sub: "INEGI Censo 2020" },
     ]);
   };
   drawTiles(null);
@@ -88,7 +95,7 @@ export async function mount(ctx) {
         wHost.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">${esc(RULE_TITLE[rule.id] || rule.id)}</h4><p class="adv-note adv-rule">${esc(rule.text)}</p>`);
         const host = mk("div");
         wHost.appendChild(host);
-        const val = (w) => (w.kind === "university" ? w.metrics?.rd_usd : w.kind === "natural" ? w.metrics?.visits : null);
+        const val = (w) => (w.kind === "university" ? w.metrics?.rd_usd : (w.kind === "natural" || w.kind === "monument") ? w.metrics?.visits : null);
         wonderBars.push(barList(host, {
           rank: !rule.curated, compact: true, ariaLabel: RULE_TITLE[rule.id] || rule.id,
           rows: list.map((w) => ({ key: w.key, label: w.short || w.name, full: w.name, sub: w.state, value: val(w), text: metricText(w), color: KIND[w.kind]?.color })),
@@ -103,7 +110,7 @@ export async function mount(ctx) {
       bubbles.set(vis.filter((w) => fin(w.x) && fin(w.y)).map((w) => ({ key: w.key, x: w.x, y: w.y, value: 1, color: KIND[w.kind]?.color || "#ccc", it: w })), { vMax: 1 });
     }
     drawWonders();
-    wBody.insertAdjacentHTML("beforeend", `<p class="adv-note">Map markers: <i class="dot" style="background:${KIND.natural.color}"></i>natural · <i class="dot" style="background:${KIND.university.color}"></i>university · <i class="dot" style="background:${KIND.landmark.color}"></i>landmark.</p>`);
+    wBody.insertAdjacentHTML("beforeend", `<p class="adv-note">Map markers: <i class="dot" style="background:${KIND.natural.color}"></i>CONANP nature · <i class="dot" style="background:${KIND.monument.color}"></i>INAH archaeological · <i class="dot" style="background:${KIND.university.color}"></i>university · <i class="dot" style="background:${KIND.landmark.color}"></i>landmark.</p>`);
   } else el.insertAdjacentHTML("beforeend", `<p class="adv-empty pad">wonders.json is not built.</p>`);
   function flyTo(w) {
     if (!w) return;
@@ -117,7 +124,7 @@ export async function mount(ctx) {
   // --- faith ----------------------------------------------------------------------------------------------------
   let faithStates = null;
   if (counties && lensTrad) {
-    const fBody = section(el, { title: "Faith", kicker: "2020 U.S. Religion Census" });
+    const fBody = section(el, { title: "Faith", kicker: "INEGI Censo 2020" });
     fBody.insertAdjacentHTML("beforeend", `<p class="adv-callout adv-caveat">${esc(lensTrad.note || lensFaith?.note || "")}</p>`);
     const cats = lensTrad.categories || [];
     const catByName = new Map(cats.map((c) => [c.name, c]));
@@ -182,22 +189,20 @@ export async function mount(ctx) {
       onHover: (r) => link.hover(r ? rowsHighlight(counties, [r]) : null),
       onClick: (r) => counties.focus(r),
     });
-    aBody.insertAdjacentHTML("beforeend", `<p class="adv-note">Counties of 50,000+ people. Kentucky and Pennsylvania have no PLACES data in this release and are left blank, never filled in.</p>`);
+    aBody.insertAdjacentHTML("beforeend", `<p class="adv-note">Municipalities of 50,000+ people, indexed from CONEVAL basic-needs indicators (100 = average municipio).</p>`);
   }
 
   // --- disasters (lazy) -----------------------------------------------------------------------------------------
-  const dSec = section(el, { title: "Disasters", kicker: "FEMA declarations · NOAA billion-dollar events" });
+  const dSec = section(el, { title: "Disasters", kicker: "CENAPRED / SINAPROC declarations & major events" });
   dSec.innerHTML = `<p class="adv-loading">Reading the disaster records…</p>`;
   const srcEl = mk("div");
   el.appendChild(srcEl);
   const drawSources = (dis) => {
-    srcEl.innerHTML = sourcesHtml(data, [...(won?.sources || []), "usrc_2020", "cdc_places", ...(dis?.sources || ["fema_declarations", "noaa_billions"])], [
-      `Faith: ${esc(lensFaith?.note || "counts adherents of congregations where they worship, not residents' beliefs.")}`,
-      `Amenities: ${esc(lensAmen?.note || "model-based estimates, not a happiness survey.")}`,
-      "A FEMA declaration is an administrative act that unlocks federal aid, not a measure of damage; Connecticut's planning regions count a disaster declared for any old county they overlap, which can overstate them.",
-      "NOAA billion-dollar events span several states: a state's cost is its share of the events that touched it, and state figures must not be added up.",
-      "Park visits are counted differently by unit type, so parks are ranked only within their own rule. Landmarks are an editorial choice.",
-      "University R&D includes medical schools; a few universities report together with their medical centre.",
+    srcEl.innerHTML = sourcesHtml(data, [...(won?.sources || []), "inegi_censo", "coneval_social", ...(dis?.sources || ["military_disasters"])], [
+      `Faith: ${esc(lensFaith?.note || "self-reported religious affiliation in INEGI Censo 2020.")}`,
+      `Wellbeing: ${esc(lensAmen?.note || "composite index built from CONEVAL municipal social deprivations.")}`,
+      "Disaster declarations reflect federal CENAPRED / SINAPROC natural-disaster triggers affecting Mexican municipalities since 2005.",
+      "Major multi-state disaster costs apportion socioeconomic damage across affected states; never sum state figures into a national total.",
     ]);
   };
   drawSources(null);
@@ -223,15 +228,15 @@ export async function mount(ctx) {
     const nat = {};
     for (const s of Object.values(fema.states || {})) for (const [k, v] of Object.entries(s.by_type || {})) nat[k] = (nat[k] || 0) + (v || 0);
     const natTotal = Object.values(fema.states || {}).reduce((a, s) => a + (s.total || 0), 0);
-    dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">${int(natTotal)} major-disaster declarations since ${esc((fema.window || [])[0]?.slice(0, 4) || "2000")}, by type (all states and territories)</h4>`);
+    dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">${int(natTotal)} disaster & emergency declarations since ${esc((fema.window || [])[0]?.slice(0, 4) || "2000")}, by type (CENAPRED)</h4>`);
     const typeCounties = (id) => counties ? counties.rows.filter((r) => { const x = cRows.get(r.key); return x && x[ci[id]] > 0; }) : [];
     shareBar(dSec, {
       parts: types.map((t) => ({ key: t.id, label: t.name, value: nat[t.id] || 0, color: DIS_COLOR[t.id] || "#999", text: int(nat[t.id] || 0) })),
-      onHover: (p) => link.hover(p ? rowsHighlight(counties, typeCounties(p.key), { dim: true, label: `Counties with a ${p.label.toLowerCase()} declaration` }) : null),
+      onHover: (p) => link.hover(p ? rowsHighlight(counties, typeCounties(p.key), { dim: true, label: `Municipalities with a ${p.label.toLowerCase()} declaration` }) : null),
       onClick: () => picker.set("dis"),
     });
 
-    // States: FEMA + NOAA.
+    // States: CENAPRED + major disasters.
     const abbrs = [...new Set([...Object.keys(fema.states || {}), ...Object.keys(noaa.states || {})])];
     const sum = (o) => Object.values(o || {}).reduce((a, v) => a + (fin(v) ? v : 0), 0);
     const sRows = abbrs.map((a) => {
@@ -244,24 +249,24 @@ export async function mount(ctx) {
       rows: sRows,
       columns: [
         { key: "name", label: "State", align: "l", width: "minmax(0,1.4fr)", value: (r) => r.name, html: (r) => `${esc(r.name)}${r.row ? "" : ` <span class="sub">off map</span>`}` },
-        { key: "fema", label: "FEMA", short: "FEMA decl&shy;arations", value: (r) => r.fema, text: (r) => (fin(r.fema) ? int(r.fema) : "–") },
-        { key: "nEvents", label: "$1B+ events", short: "$1B+ events", value: (r) => r.nEvents, text: (r) => (fin(r.nEvents) ? int(r.nEvents) : "–"), title: `NOAA billion-dollar events that touched the state, ${(noaa.years || []).join("–")}` },
-        { key: "nCost", label: "Their cost", short: "Its share of the cost", value: (r) => r.nCost, text: (r) => money(r.nCost), bar: { max: Math.max(...sRows.map((r) => r.nCost || 0), 1), color: "rgba(232,119,74,.3)" }, title: `The state's share of those events' CPI-adjusted cost (${noaa.unit || "USD"})` },
+        { key: "fema", label: "CENAPRED", short: "CENAPRED decl&shy;arations", value: (r) => r.fema, text: (r) => (fin(r.fema) ? int(r.fema) : "–") },
+        { key: "nEvents", label: "Major events", short: "Major events", value: (r) => r.nEvents, text: (r) => (fin(r.nEvents) ? int(r.nEvents) : "–"), title: `Major disasters touching the state, ${(noaa.years || []).join("–")}` },
+        { key: "nCost", label: "Estimated cost", short: "Estimated cost", value: (r) => r.nCost, text: (r) => money(r.nCost), bar: { max: Math.max(...sRows.map((r) => r.nCost || 0), 1), color: "rgba(232,119,74,.3)" }, title: `Estimated economic damage in the state (${noaa.unit || "USD"})` },
       ],
       sort: { key: "nCost", dir: "desc" },
       onHover: (r) => link.hover(r?.row ? rowsHighlight(stLevel, [r.row], { dim: true }) : null),
       onClick: (r) => { if (r.row) stLevel.focus(r.row); },
     });
-    dSec.insertAdjacentHTML("beforeend", `<p class="adv-note">${esc(noaa.rule || "")}${noaa.final ? " NOAA's final release: the series is no longer updated." : ""}</p>`);
+    dSec.insertAdjacentHTML("beforeend", `<p class="adv-note">${esc(noaa.rule || "")}</p>`);
 
-    // Counties with the most declarations.
+    // Municipalities with the most declarations.
     if (counties) {
-      dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">Most-declared counties</h4>`);
+      dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">Most-declared municipalities</h4>`);
       const rows = counties.rows.filter((r) => cRows.has(r.key)).map((r) => ({ ...r, dx: cRows.get(r.key) }));
       dCounty = createTable(dSec, {
-        caption: "Counties by disaster declarations", rank: true, maxHeight: 240, search: "Search counties", rows,
+        caption: "Municipalities by disaster declarations", rank: true, maxHeight: 240, search: "Search municipalities", rows,
         columns: [
-          { key: "name", label: "County", align: "l", width: "minmax(0,1.6fr)", value: (r) => r.name, html: (r) => `${esc(r.name)} <span class="sub">${esc(r.sub)}</span>` },
+          { key: "name", label: tr("Municipality", "Municipio"), align: "l", width: "minmax(0,1.6fr)", value: (r) => r.name, html: (r) => `${esc(r.name)} <span class="sub">${esc(r.sub)}</span>` },
           { key: "total", label: "Declared", value: (r) => r.dx[ci.total], text: (r) => int(r.dx[ci.total]), bar: { max: Math.max(...rows.map((r) => r.dx[ci.total] || 0), 1), color: "rgba(207,106,74,.3)" } },
           { key: "top", label: "Mostly", align: "l", width: "minmax(0,1fr)", hideBelow: 380, value: (r) => topType(r.dx), text: (r) => types.find((t) => t.id === topType(r.dx))?.name.split(/[ ,&]/)[0] || "–" },
           { key: "last", label: "Last", align: "l", width: "78px", value: (r) => r.dx[ci.last_date], text: (r) => r.dx[ci.last_date] || "–" },
@@ -280,15 +285,15 @@ export async function mount(ctx) {
     // The last 12 months.
     const recent = fema.recent || [];
     if (recent.length) {
-      dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">Declared in the last ${Math.round((fema.recent_days || 365) / 30)} months (to ${esc(fema.as_of || "")})</h4>`);
+      dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">Recent declarations (to ${esc(fema.as_of || "")})</h4>`);
       createTable(dSec, {
         caption: "Recent declarations", maxHeight: 220, rowKey: (r) => r.disaster,
         rows: recent,
         columns: [
           { key: "date", label: "Date", align: "l", width: "78px", value: (r) => r.date, text: (r) => r.date },
           { key: "state", label: "State", align: "l", width: "38px", value: (r) => r.state, text: (r) => r.state },
-          { key: "type", label: "What", align: "l", width: "minmax(0,1.6fr)", value: (r) => r.title, html: (r) => `<i class="dot" style="background:${DIS_COLOR[r.type] || "#999"}"></i>${esc(titleCase(r.title))}`, tip: (r) => `DR-${r.disaster}: ${r.incident_type} · ${titleCase(r.title)}` },
-          { key: "areas", label: "Areas", value: (r) => r.areas, text: (r) => (r.statewide ? "statewide" : int(r.areas)), title: "FEMA's designated areas (counties and tribal areas, including ones off the map)" },
+          { key: "type", label: "What", align: "l", width: "minmax(0,1.6fr)", value: (r) => r.title, html: (r) => `<i class="dot" style="background:${DIS_COLOR[r.type] || "#999"}"></i>${esc(titleCase(r.title))}`, tip: (r) => `${r.incident_type} · ${titleCase(r.title)}` },
+          { key: "areas", label: "Municipalities", value: (r) => r.areas, text: (r) => (r.statewide ? "statewide" : int(r.areas)), title: "CENAPRED designated municipalities" },
         ],
         sort: { key: "date", dir: "desc" },
         onHover: (r) => {
@@ -305,10 +310,10 @@ export async function mount(ctx) {
       });
     }
 
-    // NOAA by year and the costliest events.
+    // Major disasters by year and the costliest events.
     const years = noaa.national?.by_year || [];
     if (years.length) {
-      dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">Billion-dollar disasters per year, ${(noaa.years || []).join("–")} (NOAA, ${esc(noaa.unit || "CPI-adjusted")})</h4>`);
+      dSec.insertAdjacentHTML("beforeend", `<h4 class="adv-h4">Major disasters per year, ${(noaa.years || []).join("–")} (CENAPRED, ${esc(noaa.unit || "USD")})</h4>`);
       dSec.appendChild(columnChart(years, (y) => y.events, (y) => `${y.year}: ${y.events} events, ${money(y.cost_usd)}`));
       const worst = noaa.national?.costliest || [];
       if (worst.length) {

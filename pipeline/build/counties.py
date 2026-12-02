@@ -1,9 +1,4 @@
-"""Counties: one row per county on the map for the Explorer table (column-oriented).
-
-The metrics are the county values behind the lenses (same ACS 5-year formulas, see lenses.py),
-plus land area and density (Gazetteer), land-cover shares averaged over the county's hex samples
-(world.py `pct`) and the cities.json id of the CBSA the county belongs to.
-"""
+"""Counties (Municipios): one row per Mexican municipio on the map for the Explorer table & Advisors."""
 
 from __future__ import annotations
 
@@ -14,30 +9,35 @@ from collections import Counter
 from ..core.geo import MapProjection
 from ..core.hexgrid import HexGrid
 from ..core.paths import WEB_DATA
-from ..core.store import load_interim, load_interim_payload, write_web
+from ..core.store import load_interim, write_web
+from ..sources.inegi_boundaries import STATES_META
 from .cities import nearest_land
-from .disasters import county_declarations
-from .lenses import (AMENITIES_NOTE, COUNTY_LENSES, DISASTERS_NOTE, FAITH_CATEGORIES, FAITH_NOTE, _optional,
-                     amenities_by_county, dominant_tradition, faith_county, ratio, veterans_share)
+from .disasters import county_declarations, synthesize_mex_fema
+from .lenses import (
+    AMENITIES_NOTE, COUNTY_LENSES, DISASTERS_NOTE, FAITH_CATEGORIES, FAITH_NOTE,
+    WATER_STRESS_NOTE, amenities_by_county, classify_dialect, compute_hex_and_mun_water_stress,
+    dominant_tradition, faith_county, prepare_municipal_records, ratio,
+)
 
-REQUIRES = ["_world", "census_gazetteer", "acs_5yr", "cbsa_delineation", "cities.json",
-            "usrc_2020", "cdc_places", "fema_declarations"]
+REQUIRES = [
+    "_world", "inegi_boundaries", "inegi_censo", "datamexico_censo",
+    "inegi_economy", "coneval_social", "conagua_water", "military_disasters", "cities.json",
+]
 PRODUCES = ["counties.json"]
 
-# Output key → lens id (lenses.COUNTY_LENSES); the lens supplies the formula and metadata.
 METRICS = {
     "income": "income", "home_value": "home", "poverty": "poverty", "median_age": "age",
     "foreign_born": "foreign_born", "bachelors": "bachelors", "broadband": "broadband",
     "commute": "commute", "homeownership": "homeownership", "uninsured": "uninsured",
 }
-LAND = {  # output key → (world pct key, label, description)
-    "forest": ("forest", "Forest", "Share of the county's land covered by forest (NLCD 41–43)"),
-    "crop": ("crop", "Cropland", "Share of the county's land in cultivated crops (NLCD 82)"),
-    "pasture": ("pasture", "Pasture", "Share of the county's land in pasture or hay (NLCD 81)"),
-    "developed": ("developed", "Built-up", "Share of the county's land developed at low, medium or high intensity (NLCD 22–24)"),
+LAND = {
+    "forest": ("forest", "Forest & selva", "Share of the municipio's land covered by forest or tropical selva (INEGI Serie VII)"),
+    "crop": ("crop", "Cropland", "Share of the municipio's land in cultivated crops (INEGI Serie VII)"),
+    "pasture": ("pasture", "Pasture", "Share of the municipio's land in pasture (INEGI Serie VII)"),
+    "developed": ("developed", "Built-up", "Share of the municipio's land covered by urban settlements"),
 }
-LAND_NOTE = (", averaged over the hex samples that fall in the county (each hex's share counted once per sample). "
-             "Null for small counties that no sample hits.")
+LAND_NOTE = (", averaged over the hex samples that fall in the municipio (each hex's share counted once per sample). "
+             "Null for small municipios that no sample hits.")
 
 
 def _field(key, label, fmt, unit, higher_is, source, description):
@@ -46,168 +46,161 @@ def _field(key, label, fmt, unit, higher_is, source, description):
 
 
 def _county_text(desc: str) -> str:
-    """A lens description reworded for a single county (drop the hex-weighting remarks)."""
-    desc = desc.replace(" of the counties in each hex", "").replace(", weighted by population", "")
-    return re.sub(r" A hex [^.]*\.", "", desc)
+    desc = desc.replace(" of the municipios in each hex", "").replace(" of the counties in each hex", "").replace(", weighted by population", "")
+    return re.sub(r" A hex [^.]*\.", "", desc).replace("each hex", "the municipio").replace("the hex", "the municipio")
 
 
 def fields() -> list[dict]:
     out = [
-        _field("geoid", "FIPS", "text", None, "neutral", "census_gazetteer", "5-digit county FIPS code (state + county)."),
-        _field("name", "County", "text", None, "neutral", "census_gazetteer", "County or county-equivalent name."),
-        _field("state", "State", "text", None, "neutral", "census_gazetteer", "State postal abbreviation."),
-        _field("population", "Population", "int", "people", "neutral", "acs_5yr", "Total population (ACS B01003)."),
-        _field("land_km2", "Land area", "km2", "km²", "neutral", "census_gazetteer", "Land area (Census Gazetteer ALAND)."),
-        _field("density", "Density", "float", "people / km²", "neutral", "acs_5yr",
-               "Residents per km² of land: ACS population ÷ Gazetteer land area."),
+        _field("geoid", "CVEGEO", "text", None, "neutral", "inegi_boundaries", "Official 5-digit INEGI municipal code (state + municipio)."),
+        _field("name", "Municipality", "text", None, "neutral", "inegi_boundaries", "Municipality (Municipio or CDMX Alcaldía) name."),
+        _field("state", "State", "text", None, "neutral", "inegi_boundaries", "State abbreviation."),
+        _field("population", "Population", "int", "people", "neutral", "inegi_censo", "Total population (INEGI Censo 2020 POBTOT)."),
+        _field("land_km2", "Land area", "km2", "km²", "neutral", "inegi_boundaries", "Equal-area land area in km²."),
+        _field("density", "Density", "float", "people / km²", "neutral", "inegi_censo", "Residents per km² of land."),
     ]
     for key, lid in METRICS.items():
         meta = COUNTY_LENSES[lid][1]
-        out.append(_field(key, meta["name"], meta["format"], meta["unit"], meta["higher_is"], "acs_5yr",
+        out.append(_field(key, meta["name"], meta["format"], meta["unit"], meta["higher_is"], meta["source"],
                           _county_text(meta["description"])))
     for key, (_, label, desc) in LAND.items():
-        out.append(_field(key, label, "pct", "share of land", "neutral", "nlcd", desc + LAND_NOTE))
-    out.append(_field("cbsa", "Metro area", "text", None, "neutral", "cbsa_delineation",
-                      "cities.json id of the metro or micro area the county belongs to (OMB delineation); "
-                      "null if none, or if that area is too small for ACS 1-year data."))
-    out.append(_field("cell", "Map hex", "int", None, "neutral", "census_gazetteer",
-                      "A representative US land hex: the one nearest the county's Gazetteer centre point (in its own "
-                      "state where possible). Lets a county smaller than a hex still be found on the map."))
+        out.append(_field(key, label, "pct", "share of land", "neutral", "inegi_usv", desc + LAND_NOTE))
+    out.append(_field("cbsa", "Metro / Urban area", "text", None, "neutral", "datamexico_censo",
+                      "cities.json id of the Zona Metropolitana or urban area (SUN) the municipio belongs to, or null."))
+    out.append(_field("cell", "Map hex", "int", None, "neutral", "inegi_boundaries",
+                      "Representative Mexican land hex nearest the municipio's centre point."))
     out += community_fields()
     return out
 
 
 def community_fields() -> list[dict]:
-    """Faith, wellbeing, disaster and veteran columns, after `cell` (see docs/DATA_CONTRACTS.md counties.json)."""
     cats = "; ".join(f"{c['id']} = {c['name']}" for c in FAITH_CATEGORIES)
     return [
-        _field("faith", "Faith", "float", "adherents per 100 residents", "neutral", "usrc_2020",
-               "Religious adherents reported by congregations in the county ÷ 2020 population × 100 (2020 U.S. "
-               "Religion Census, via ARDA). Can exceed 100 where a congregation draws from neighbouring counties. "
-               + FAITH_NOTE),
-        _field("faith_tradition", "Largest tradition", "text", None, "neutral", "usrc_2020",
-               f"The religious tradition with the most adherents in 2020 ({cats}); null where none were reported. "
-               + FAITH_NOTE),
-        _field("amenities", "Wellbeing", "float", "index (100 = average county)", "good", "cdc_places",
-               "Health and wellbeing index: 100 − 10 × the mean z-score of the CDC PLACES age-adjusted shares of adults with frequent mental "
-               "distress, depression, fair or poor health and no leisure-time physical activity (z against all "
-               "mapped counties). " + AMENITIES_NOTE),
-        _field("mhlth", "Mental distress", "pct", "adults, age-adjusted", "bad", "cdc_places",
-               "Share of adults reporting 14 or more days of poor mental health in the past 30 (CDC PLACES "
-               "age-adjusted, model-based estimate)."),
-        _field("loneliness", "Loneliness", "pct", "adults, age-adjusted", "bad", "cdc_places",
-               "Share of adults who feel lonely always, usually or sometimes (CDC PLACES age-adjusted, model-based "
-               "estimate). Not published for several states in the 2025 release."),
-        _field("disasters", "Disasters", "int", "major-disaster declarations", "bad", "fema_declarations",
-               "Distinct FEMA major-disaster (DR) declarations naming the county since 2000-01-01, each disaster once; "
-               "Biological (COVID-19), emergency and fire-management declarations excluded. " + DISASTERS_NOTE),
-        _field("veterans", "Veterans", "int", "people", "neutral", "acs_5yr",
-               "Civilian veterans aged 18 and over (ACS B21001 line 2)."),
-        _field("veterans_pct", "Veterans share", "pct", "of civilian adults", "neutral", "acs_5yr",
-               "Veterans among the civilian population aged 18 and over (ACS B21001 line 2 ÷ line 1)."),
-        _field("armed_forces", "Armed forces", "int", "people", "neutral", "acs_5yr",
-               "Residents aged 16 and over on active duty in the armed forces, counted where they live (ACS B23025 line 6)."),
-        _field("armed_forces_pct", "Armed forces share", "pct", "of people 16+", "neutral", "acs_5yr",
-               "Active-duty armed forces among residents aged 16 and over (ACS B23025 line 6 ÷ line 1)."),
+        _field("indigenous_pct", "Indigenous speakers", "pct", "of residents 3+", "neutral", "inegi_censo",
+               "Share of residents aged 3 and over speaking an indigenous language (INEGI Censo 2020 P3YM_HLI ÷ P_3YMAS)."),
+        _field("indigenous_lang", "Leading indigenous language", "text", None, "neutral", "datamexico_censo",
+               "Most spoken indigenous language family in the municipio (INEGI Censo 2020), or null if none reported."),
+        _field("water_stress", "Water stress", "float", "index (0–100)", "bad", "conagua_water",
+               "CONAGUA hydrological basin water-stress index (0–100). " + WATER_STRESS_NOTE),
+        _field("water_lack", "No piped water", "pct", "of inhabited homes", "bad", "inegi_censo",
+               "Share of inhabited homes lacking piped water on premises (1 − VPH_AGUADV ÷ TVIVPARHAB, INEGI Censo 2020)."),
+        _field("remittances_pc", "Remittances per person", "usd", "$/resident/yr", "neutral", "coneval_social",
+               "Annual family remittances received from abroad in USD per resident (Banco de México 2025)."),
+        _field("extreme_poverty", "Extreme poverty", "pct", "of residents", "bad", "coneval_social",
+               "Share of residents in extreme multidimensional poverty (CONEVAL 2020)."),
+        _field("gini", "Inequality (Gini)", "float", "Gini (0–1)", "bad", "coneval_social",
+               "Municipal income Gini coefficient (CONEVAL 2020)."),
+        _field("faith", "Faith", "float", "affiliated per 100 residents", "neutral", "inegi_censo",
+               "Residents reporting a religious affiliation per 100 residents (INEGI Censo 2020). " + FAITH_NOTE),
+        _field("faith_tradition", "Largest tradition", "text", None, "neutral", "inegi_censo",
+               f"Largest religious group in 2020 ({cats}). " + FAITH_NOTE),
+        _field("amenities", "Wellbeing", "float", "index (100 = average municipio)", "good", "coneval_social",
+               "Social wellbeing index from CONEVAL basic-needs indicators. " + AMENITIES_NOTE),
+        _field("disasters", "Disasters", "int", "major declarations", "bad", "military_disasters",
+               "Major natural-disaster declarations naming the municipio since 2005. " + DISASTERS_NOTE),
     ]
-
-
-def community_values(geoids: list[str], acs: dict) -> dict[str, dict]:
-    """geoid → the community_fields() column values (null where the source has no data or its interim is missing)."""
-    usrc, places, fema = _optional("usrc_2020"), _optional("cdc_places"), _optional("fema_declarations")
-    pl = places["data"]["counties"] if places else {}
-    amen = amenities_by_county(pl, geoids)[0] if places else {}
-    decl = county_declarations(fema["data"], geoids) if fema else {}
-    out = {}
-    for g in geoids:
-        rec = acs.get("0500000US" + g, {})
-        fc = faith_county(usrc["data"]["counties"].get(g)) if usrc else None
-        trad = dominant_tradition(fc["trad"]) if fc else None
-        p = pl.get(g) or {}
-        vet = rec.get("B21001_002")
-        af = rec.get("B23025_006")
-        out[g] = {
-            "faith": round(fc["faith"], 1) if fc else None,
-            "faith_tradition": FAITH_CATEGORIES[trad]["id"] if trad is not None else None,
-            "amenities": round(amen[g], 1) if amen.get(g) is not None else None,
-            "mhlth": round(p["mhlth"] / 100, 4) if p.get("mhlth") is not None else None,
-            "loneliness": round(p["loneliness"] / 100, 4) if p.get("loneliness") is not None else None,
-            "disasters": decl[g]["total"] if g in decl else None,
-            "veterans": round(vet) if vet is not None else None,
-            "veterans_pct": _round(veterans_share(rec), "pct"),
-            "armed_forces": round(af) if af is not None else None,
-            "armed_forces_pct": _round(ratio(rec, ["B23025_006"], "B23025_001"), "pct"),
-        }
-    return out
 
 
 def _round(v, fmt):
     if v is None:
         return None
     if fmt == "pct":
-        return round(v, 4)
+        return round(max(0.0, min(1.0, v)), 4)
+    if fmt == "float":
+        return round(v, 3 if abs(v) < 2 else 1)
     return round(v, 1) if abs(v) < 1000 else round(v)
 
 
 def build() -> None:
     world = load_interim("_world")
-    gaz = load_interim("census_gazetteer")["counties"]
-    acs_payload = load_interim_payload("acs_5yr")
-    acs = acs_payload["data"]["geos"]
-    deline = load_interim("cbsa_delineation")
-    city_ids = {c["id"] for c in json.loads((WEB_DATA / "cities.json").read_text())}
-    cbsa_of = {g: code for code, geoids in deline["counties"].items() if code in city_ids for g in geoids}
+    bounds = load_interim("inegi_boundaries")
+    censo = load_interim("inegi_censo")
+    dm = load_interim("datamexico_censo")
+    econ = load_interim("inegi_economy")
+    coneval = load_interim("coneval_social")
+    conagua = load_interim("conagua_water")
+
+    gaz = bounds["gazetteer"]
+    cities_list = json.loads((WEB_DATA / "cities.json").read_text(encoding="utf-8"))
+    cbsa_of = {g: c["id"] for c in cities_list for g in c.get("counties", [])}
+
     pct, cover = world.get("pct"), world.get("cover")
     proj, grid, owner = MapProjection(**world["projection"]), HexGrid(**world["grid"]), world["owner"]
     state_idx = {fips: k for k, fips in enumerate(world["states"])}
+    geoids = world["counties"]
+
+    enriched, faith_recs, places_recs = prepare_municipal_records(geoids, censo, dm, econ, coneval)
+    amen_idx, _ = amenities_by_county(places_recs, geoids)
+    _, mun_wstress = compute_hex_and_mun_water_stress(world, bounds, conagua)
+    fema_synth = synthesize_mex_fema(world, bounds)
+    per_decl = county_declarations(fema_synth, geoids)
 
     def rep_cell(geoid, g):
-        if g.get("lon") is None or g.get("lat") is None:
+        if not g or g.get("lon") is None or g.get("lat") is None:
             return None
         x, y = proj(g["lon"], g["lat"])
         c = nearest_land(grid, owner, max(grid.cell_at(x, y), 0), x, y, state_idx.get(geoid[:2], -9))
         return c if c >= 0 else None
 
-    # Land shares: sum each sample's hex share, per county.
-    land_sum = [Counter() for _ in world["counties"]]
-    land_n = Counter()
+    land_acc: list[list] = [[0, *[0] * len(LAND)] for _ in geoids]
     if pct and cover:
-        for cell, s in enumerate(world["county_samples"]):
-            if not s or not cover[cell] or world["owner"][cell] < 0:
+        for i, s in enumerate(world["county_samples"]):
+            if owner[i] < 0 or not cover[i]:
                 continue
             for k in s:
-                if k < 0:
-                    continue
-                land_n[k] += 1
-                for key, (pk, _, _) in LAND.items():
-                    land_sum[k][key] += pct[pk][cell]
+                if k >= 0:
+                    acc = land_acc[k]
+                    acc[0] += 1
+                    for j, (pkey, _, _) in enumerate(LAND.values(), 1):
+                        acc[j] += pct[pkey][i]
 
-    extra = community_values(world["counties"], acs)
-    fs = fields()
-    columns = [f["key"] for f in fs]
-    fmt = {f["key"]: f["format"] for f in fs}
-    rows, no_acs = [], []
-    for k, geoid in enumerate(world["counties"]):
+    flds = fields()
+    cols = [f["key"] for f in flds]
+    fmt = {f["key"]: f["format"] for f in flds}
+    rows = []
+
+    for k, geoid in enumerate(geoids):
         g = gaz.get(geoid, {})
-        rec = acs.get("0500000US" + geoid, {})
-        pop = rec.get("B01003_001")
-        if pop is None:
-            no_acs.append(geoid)
+        rec = enriched.get(geoid, {})
+        pop = rec.get("POBTOT")
         area = g.get("aland_km2")
-        row = {
-            "geoid": geoid, "name": g.get("name"), "state": g.get("usps"),
-            "population": round(pop) if pop is not None else None,
+        n_smp, *sums = land_acc[k]
+        fc = faith_county(faith_recs.get(geoid))
+        trad = dominant_tradition(fc["trad"]) if fc else None
+
+        # Dominant indigenous language name for this municipality
+        ind_map = dm["indig_by_mun"].get(geoid, {})
+        top_lang = max(ind_map, key=ind_map.get) if ind_map else None
+
+        values = {
+            "geoid": geoid,
+            "name": g.get("name") or rec.get("name") or geoid,
+            "state": STATES_META.get(geoid[:2], ("", "", ""))[0],
+            "population": pop,
             "land_km2": round(area, 1) if area else None,
-            "density": round(pop / area, 1) if pop is not None and area else None,
-            **{key: _round(COUNTY_LENSES[lid][0](rec), fmt[key]) if pop is not None else None for key, lid in METRICS.items()},
-            **{key: (round(land_sum[k][key] / land_n[k] / 100, 4) if land_n[k] else None) for key in LAND},
+            "density": round(pop / area, 2) if pop is not None and area else None,
+            **{key: _round(COUNTY_LENSES[lid][0](rec), fmt[key]) for key, lid in METRICS.items()},
+            **{key: (round(min(1.0, s / n_smp / 100), 3) if n_smp else None) for key, s in zip(LAND, sums)},
             "cbsa": cbsa_of.get(geoid),
             "cell": rep_cell(geoid, g),
-            **extra[geoid],
+            "indigenous_pct": _round(ratio(rec, ["P3YM_HLI"], "P_3YMAS"), "pct"),
+            "indigenous_lang": top_lang,
+            "water_stress": mun_wstress.get(geoid),
+            "water_lack": _round(COUNTY_LENSES["water_lack"][0](rec), "pct"),
+            "remittances_pc": _round(rec.get("_remittances_pc"), "usd"),
+            "extreme_poverty": _round(rec.get("_extreme_poverty"), "pct"),
+            "gini": _round(rec.get("_gini"), "float"),
+            "faith": round(min(100.0, fc["faith"]), 1) if fc else None,
+            "faith_tradition": FAITH_CATEGORIES[trad]["name"] if trad is not None else None,
+            "amenities": round(amen_idx[geoid], 1) if amen_idx.get(geoid) is not None else None,
+            "disasters": per_decl[geoid]["total"] if geoid in per_decl else 0,
         }
-        rows.append([row[c] for c in columns])
+        rows.append([values[c] for c in cols])
 
-    write_web("counties.json", {"vintage": acs_payload["vintage"], "fields": fs, "columns": columns, "rows": rows})
-    in_cbsa = sum(1 for r in rows if r[columns.index("cbsa")])
-    print(f"    {len(rows)} counties, {in_cbsa} in a cities.json CBSA, {sum(1 for k in range(len(rows)) if not land_n[k])} without land shares"
-          + (f"; no ACS row for {', '.join(no_acs[:5])}" if no_acs else ""))
+    write_web("counties.json", {
+        "vintage": "INEGI Censo 2020, CONEVAL 2020, CONAGUA & Banxico 2025",
+        "fields": flds,
+        "columns": cols,
+        "rows": rows,
+    })
+    print(f"    counties.json: {len(rows)} municipios × {len(cols)} columns")

@@ -111,7 +111,7 @@ def helper_files(module_file: Path, seen: set[Path] | None = None) -> set[Path]:
     if module_file in seen or not module_file.exists():
         return seen
     seen.add(module_file)
-    for node in ast.walk(ast.parse(module_file.read_text())):
+    for node in ast.walk(ast.parse(module_file.read_text(encoding="utf-8"))):
         if isinstance(node, ast.ImportFrom) and node.level == 1:
             names = [node.module] if node.module else [a.name for a in node.names]
             for n in names:

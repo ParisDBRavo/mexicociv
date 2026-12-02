@@ -49,7 +49,11 @@ svg.icon { display: inline-block; flex: none; }
   font-variant-numeric: tabular-nums;
 }
 .brand { font-family: var(--serif); font-weight: bold; letter-spacing: .14em; text-transform: uppercase; color: var(--gold-bright); white-space: nowrap; display: flex; align-items: center; flex: none; }
-.brand-emblem { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #2a4d8f; border: 1px solid var(--gold); color: #fff; font-size: 13px; margin-right: 6px; box-shadow: 0 0 0 2px rgba(0,0,0,.4); }
+.brand-emblem { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: radial-gradient(circle at 45% 35%, #237449, #123d27); border: 1px solid var(--gold); color: #f8d778; font-size: 13px; margin-right: 6px; box-shadow: 0 0 0 2px rgba(0,0,0,.4); }
+.lang-btn { padding: 3px 7px; gap: 4px; font-family: var(--sans); font-size: 11px; font-weight: 700; letter-spacing: .05em; }
+.lang-btn .lp { padding: 1px 4px; border-radius: 3px; color: var(--ink-dim); transition: background .15s, color .15s; }
+.lang-btn .lp.on { background: rgba(236, 208, 142, 0.24); color: var(--gold-bright); }
+.lang-btn .sep { opacity: .45; font-weight: 400; }
 .yields { display: flex; gap: 14px; flex: none; }
 .yield {
   position: relative; display: flex; align-items: center; gap: 5px; font-weight: 600; font-size: 14px; white-space: nowrap; cursor: pointer; border-radius: 4px;

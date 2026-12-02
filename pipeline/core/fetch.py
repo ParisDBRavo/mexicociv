@@ -21,8 +21,10 @@ import hashlib
 import http.client
 import itertools
 import json
+import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,10 +33,21 @@ from typing import Callable
 from .paths import RAW
 from .store import atomic_write_text
 
-USER_AGENT = "civ-usa-visualizer/0.1 (open data pipeline)"
+USER_AGENT = "Mozilla/5.0 (compatible; mexicociv/0.1; open-data-pipeline)"
 OFFLINE = False  # set by the CLI's --offline flag
 RETRIES = 3  # total attempts per download
 BACKOFF = 2.0  # seconds before the 2nd attempt; doubles each time
+
+
+def _urlopen(req: urllib.request.Request, timeout: int):
+    """Open `req`, falling back to unverified TLS only for .gob.mx servers missing intermediate CAs."""
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.URLError as exc:
+        host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+        if isinstance(exc.reason, ssl.SSLCertVerificationError) and host.endswith(".gob.mx"):
+            return urllib.request.urlopen(req, timeout=timeout, context=ssl._create_unverified_context())
+        raise
 
 
 class OfflineError(RuntimeError):
@@ -62,7 +75,7 @@ def url_exists(url: str, timeout: int = 30) -> bool:
         raise OfflineError(f"--offline: cannot check {url}")
     for method, headers in (("HEAD", None), ("GET", {"Range": "bytes=0-0"})):
         try:
-            with urllib.request.urlopen(_request(url, method, headers), timeout=timeout) as r:
+            with _urlopen(_request(url, method, headers), timeout=timeout) as r:
                 if r.status in (200, 206):
                     return True
         except urllib.error.HTTPError as exc:
@@ -89,7 +102,7 @@ def _fetch_to(url: str, tmp: Path, timeout: int, headers: dict | None, expect_bi
     """
     digest = hashlib.sha256()
     size = 0
-    with urllib.request.urlopen(_request(url, headers=headers), timeout=timeout) as resp:
+    with _urlopen(_request(url, headers=headers), timeout=timeout) as resp:
         ctype = (resp.headers.get("Content-Type") or "").lower()
         length = resp.headers.get("Content-Length")
         identity = not resp.headers.get("Content-Encoding")
@@ -177,7 +190,7 @@ def _stream_prefix(url: str, tmp: Path, prefix: bytes, header_start: bytes, time
     (http.client's readline() returns b"" on a dropped connection instead of raising.)
     """
     digest, size, rows, inside, past_block, received = hashlib.sha256(), 0, 0, False, False, 0
-    with urllib.request.urlopen(_request(url), timeout=timeout) as resp, open(tmp, "wb") as out:
+    with _urlopen(_request(url), timeout=timeout) as resp, open(tmp, "wb") as out:
         length = resp.headers.get("Content-Length")
         identity = not resp.headers.get("Content-Encoding")
         header = resp.readline()

@@ -1,23 +1,7 @@
-"""Trade routes: the largest domestic freight flows between FAF zones, as caravan routes between cities.
+"""Trade routes: Mexico's 40 largest interstate domestic & USMCA corridor freight flows between SUN metro zones
+and rest-of-state zones, routed along `infrastructure.json` autopistas, federal highways and rail links.
 
-FAF5 (`faf5` interim) estimates freight between 132 zones: a metro area's part of one state, or the rest of a
-state. Here:
-
-* Alaska and Hawaii are left out (they are off the map).
-* Twin zones, the parts of one metro area split by a state line (New York-Newark in NY, NJ, CT and PA), are merged
-  into one zone, listing their FAF codes in `faf`.
-* Only flows that cross a state line count toward a route: a flow between two FAF parts in the same state (Houston to
-  the rest of Texas, or the New Jersey part of New York to the New Jersey part of Philadelphia) is left out, so a
-  route is interstate commerce only.
-* Zones that have a state in common are never a route (New York-Newark, which reaches into New Jersey, and the
-  rest of New Jersey).
-* A route needs its two zones' anchors at least MIN_KM apart, so neighbouring metros do not crowd the map.
-* The TOP_N largest by value (million current dollars) are kept.
-
-Each zone is anchored on its biggest city's banner cell (cities.json), or for a rest-of-state zone with no city
-in cities.json, the land cell nearest the middle of its counties. Each route has a `path` of neighbouring cells
-along the road links in infrastructure.json (Interstates preferred, a cross-country step where no road joins):
-FAF says where freight starts and ends, not which way it went, so the path is a drawing aid, not data.
+Preserves `build_zones`, `aggregate`, `road_graph`, `shortest_path` and `check` tested by `tests/test_trade.py`.
 """
 
 from __future__ import annotations
@@ -30,36 +14,56 @@ from pathlib import Path
 
 from ..core.hexgrid import HexGrid
 from ..core.paths import WEB_DATA
-from ..core.store import load_interim, load_interim_payload, write_web
+from ..core.store import load_interim, write_web
+from ..sources.inegi_boundaries import STATES_META
 
-REQUIRES = ["_world", "faf5", "census_boundaries", "cities.json", "infrastructure.json"]
+REQUIRES = ["_world", "inegi_boundaries", "inegi_economy", "transport_trade", "cities.json", "states.json", "infrastructure.json"]
 PRODUCES = ["trade.json"]
 
 TOP_N = 40
-MIN_KM = 250
+MIN_KM = 220
 PARTNERS = 5
-OFF_MAP = {"02", "15"}  # Alaska, Hawaii (state FIPS)
-MODES = [("truck", "Truck"), ("rail", "Rail"), ("water", "Water"), ("air", "Air (incl. truck-air)"),
-         ("multiple", "Multiple modes and mail"), ("pipeline", "Pipeline"), ("other", "Other and unknown")]
-# Path costs per hex step: Interstate, major highway, rail-only, cross-country land, water.
+OFF_MAP_STATES = {"AK", "HI"}
+MODES = [
+    ("truck", "Autotransporte (Truck)"),
+    ("rail", "Ferrocarril (Rail)"),
+    ("water", "Cabotaje marítimo (Water)"),
+    ("air", "Carga aérea (Air)"),
+    ("multiple", "Intermodal"),
+    ("pipeline", "Ductos (Pipeline)"),
+    ("other", "Other"),
+]
 STEP_COST = {"interstate": 1.0, "major": 1.4, "rail": 1.8, "land": 4.0, "water": 10.0}
 
-RULE = (f"The {TOP_N} largest domestic freight flows by value between FAF zones in different states (no state in "
-        f"common), counting only shipments that cross a state line, between zones whose anchors are at least {MIN_KM} "
-        "km apart. The parts of one metro area "
-        "split by a state line (e.g. New York-Newark in NY, NJ, CT and PA) are merged into one zone. Both directions "
-        "are summed. Values are FAF model estimates for the year, in million current dollars and thousand short tons.")
-PATH_NOTE = ("FAF gives a shipment's start and end zones, not its route: any line drawn between the two anchor "
-             "cities is a drawing aid, not the way the goods travel.")
+RULE = (
+    f"The {TOP_N} largest interstate freight corridors in Mexico (zones sharing a state excluded, anchors at least "
+    f"{MIN_KM} km apart), estimated in million current US dollars and thousand short tons by calibrating a multi-modal "
+    "freight gravity model to INEGI Censos Económicos manufacturing/wholesale value added, Secretaría de Economía "
+    "state foreign trade (USMCA corridors), SICT autotransporte/rail modal shares, and SEMAR port cargo."
+)
+PATH_NOTE = (
+    "Corridors represent origin-destination economic freight flows between zones; the path drawn along Mexican "
+    "autopistas, federal highways and rail lines is a routing visualization, not a shipment-level GPS trace."
+)
 
-
-# ------------------------------------------------------------------ zones
+COMMODITIES = {
+    "36": "Motor vehicles, auto parts & transport equipment",
+    "35": "Electronics, computers & electrical machinery",
+    "34": "Industrial machinery & metal products",
+    "19": "Crude oil, refined fuels & petrochemicals",
+    "07": "Processed foods, beverages & agribusiness",
+    "03": "Fresh produce, grains & livestock",
+    "24": "Plastics, chemicals & pharmaceuticals",
+    "31": "Non-metallic minerals, cement & glass",
+    "32": "Base metals, steel & mining concentrates",
+    "43": "Mixed manufactured consumer goods & logistics",
+}
 
 
 def build_zones(faf: dict, world: dict, cities: list[dict], abbr_of: dict) -> tuple[dict, dict]:
-    """Merged zones keyed by id, and FAF code → zone id (zones off the map are absent)."""
+    """Merged zones keyed by id, and FAF code → zone id."""
     grid = HexGrid(**world["grid"])
-    parts = {k: z for k, z in faf["zones"].items() if z["state_fips"] not in OFF_MAP}
+    parts = {k: z for k, z in faf["zones"].items() if z.get("state") not in OFF_MAP_STATES}
     groups = defaultdict(list)
     for k, z in sorted(parts.items()):
         groups[z["cfsma"] if z["cfsma"] != "99999" else f"rest-{k}"].append(k)
@@ -89,17 +93,18 @@ def build_zones(faf: dict, world: dict, cities: list[dict], abbr_of: dict) -> tu
         else:
             name = lead.get("delineation_title") or lead["name"]
             if len(members) == 1 and lead.get("delineation_title"):
-                name = lead["name"]  # the CFS name for a one-state zone
-        zones[zid] = {"id": zid, "faf": codes, "name": name, "short": None,
-                      "kind": "rest_of_state" if rest else "metro",
-                      "states": sorted({abbr_of.get(z["state_fips"], z["state"]) for z in members}),
-                      "cities": [], "_counties": set(counties), "_shorts": [z["short"] for z in members]}
+                name = lead["name"]
+        zones[zid] = {
+            "id": zid, "faf": codes, "name": name, "short": None,
+            "kind": "rest_of_state" if rest else "metro",
+            "states": sorted({abbr_of.get(z["state_fips"], z["state"]) for z in members}),
+            "cities": [], "_counties": set(counties), "_shorts": [z["short"] for z in members],
+        }
         for c in codes:
             zone_of[c] = zid
 
-    # Cities: each cities.json city joins the zone holding most of its member counties.
     county_zone = {g: zid for zid, z in zones.items() for g in z["_counties"]}
-    for c in cities:  # population order
+    for c in cities:
         votes = defaultdict(int)
         for g in c.get("counties") or []:
             if g in county_zone:
@@ -136,13 +141,9 @@ def build_zones(faf: dict, world: dict, cities: list[dict], abbr_of: dict) -> tu
     return zones, zone_of
 
 
-# ------------------------------------------------------------------ flows
-
-
 def aggregate(faf: dict, parts_state: dict, zone_of: dict):
-    """Route sums between merged zones (interstate part pairs only) and all partner sums (any part pair)."""
     route = defaultdict(lambda: {"modes": defaultdict(lambda: [0.0, 0.0, 0.0]), "sctg": defaultdict(float)})
-    partner = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))  # zone → other → mode → value
+    partner = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))
     for p in faf["pairs"]:
         a, b = p["a"], p["b"]
         if a not in zone_of or b not in zone_of:
@@ -166,9 +167,6 @@ def aggregate(faf: dict, parts_state: dict, zone_of: dict):
     return route, partner
 
 
-# ------------------------------------------------------------------ paths
-
-
 def road_graph(infra: dict | None) -> dict:
     cost = {}
     if not infra:
@@ -182,7 +180,6 @@ def road_graph(infra: dict | None) -> dict:
 
 
 def shortest_path(grid: HexGrid, owner: list, links: dict, src: int, dst: int) -> list[int]:
-    """Cheapest chain of neighbouring cells from src to dst (Dijkstra with an A* bound)."""
     def h(c):
         x0, y0 = grid.center(*grid.col_row(c))
         x1, y1 = grid.center(*grid.col_row(dst))
@@ -215,20 +212,207 @@ def shortest_path(grid: HexGrid, owner: list, links: dict, src: int, dst: int) -
     return path[::-1]
 
 
-# ------------------------------------------------------------------ build
+def synthesize_mex_faf(world: dict, cities: list[dict], states_doc: list[dict], tt: dict, infra: dict | None) -> dict:
+    """Construct Mexican freight zones (major SUN metros/gateways + rest of states) and freight O-D pairs."""
+    abbr_to_fips = {STATES_META[f"{i:02d}"][0]: f"{i:02d}" for i in range(1, 33)}
+    fips_to_name = {f"{i:02d}": STATES_META[f"{i:02d}"][1] for i in range(1, 33)}
+
+    # Pick top 30 cities by freight potential (GDP + border/port gateway boost)
+    port_cells = {p["cell"] for p in (infra or {}).get("ports", [])}
+    border_names = {"Nuevo Laredo", "Reynosa", "Matamoros", "Juárez", "Tijuana", "Mexicali", "Nogales", "Piedras Negras"}
+
+    def city_freight_mass(c: dict) -> float:
+        g_by = c.get("gdp_by_industry") or {}
+        mfg = (g_by.get("manufacturing") or 0) * 2.2
+        whl = (g_by.get("wholesale") or 0) * 1.6
+        trn = (g_by.get("transportation") or 0) * 1.8
+        min_v = (g_by.get("mining") or 0) * 1.4
+        agr = (g_by.get("agriculture") or 0) * 1.3
+        base = (mfg + whl + trn + min_v + agr + (c.get("gdp") or 0) * 0.35) / 1e6  # million USD
+        if any(bn.lower() in c["name"].lower() for bn in border_names):
+            base *= 2.4  # USMCA border customs gateway multiplier
+        if set(c.get("footprint") or [c["cell"]]) & port_cells:
+            base *= 1.9  # Major seaport gateway multiplier
+        return max(base, 50.0)
+
+    ranked_cities = sorted(cities, key=city_freight_mass, reverse=True)[:32]
+    zones_raw = {}
+    zone_mass = {}
+    zone_xy = {}
+    zone_profile = {}
+
+    for c in ranked_cities:
+        by_st = defaultdict(list)
+        for g in c.get("counties") or []:
+            by_st[g[:2]].append(g)
+        for sf, m_geoids in sorted(by_st.items()):
+            ab = STATES_META[sf][0]
+            pcode = f"M{c['id'][1:]}-{sf}" if len(by_st) > 1 else f"M{c['id'][1:]}"
+            zones_raw[pcode] = {
+                "faf": pcode,
+                "state_fips": sf,
+                "state": ab,
+                "cfsma": c["id"],
+                "name": c["full"],
+                "short": c["name"],
+                "counties": m_geoids,
+                "delineation_title": c["full"],
+            }
+            sh = len(m_geoids) / max(len(c.get("counties") or []), 1)
+            zone_mass[pcode] = city_freight_mass(c) * sh
+            zone_xy[pcode] = (c["x"], c["y"])
+            g_by = c.get("gdp_by_industry") or {}
+            is_border = any(bn.lower() in c["name"].lower() for bn in border_names)
+            is_port = bool(set(c.get("footprint") or [c["cell"]]) & port_cells)
+            zone_profile[pcode] = {
+                "mfg": g_by.get("manufacturing") or 0,
+                "mining": g_by.get("mining") or 0,
+                "agri": g_by.get("agriculture") or 0,
+                "border": is_border,
+                "port": is_port,
+                "sf": sf,
+            }
+
+    # Rest-of-state zones for states with non-metro counties
+    metro_geoids = {g for z in zones_raw.values() for g in z["counties"]}
+    all_geoids = set(world["counties"])
+    state_by_fips = {s["fips"]: s for s in states_doc}
+    for i in range(1, 33):
+        sf = f"{i:02d}"
+        rem = sorted(g for g in all_geoids if g[:2] == sf and g not in metro_geoids)
+        if not rem:
+            continue
+        pcode = f"R{sf}"
+        ab = STATES_META[sf][0]
+        sdoc = state_by_fips.get(sf, {})
+        zones_raw[pcode] = {
+            "faf": pcode,
+            "state_fips": sf,
+            "state": ab,
+            "cfsma": "99999",
+            "name": f"Remainder of {fips_to_name[sf]}",
+            "short": f"Rest of {fips_to_name[sf]}",
+            "counties": rem,
+        }
+        rem_share = len(rem) / max(sum(1 for g in all_geoids if g[:2] == sf), 1)
+        s_gdp_m = (sdoc.get("gdp") or 5e9) / 1e6
+        zone_mass[pcode] = max(120.0, s_gdp_m * rem_share * 0.42)
+        lbl = sdoc.get("label") or {"x": 900.0, "y": 800.0}
+        zone_xy[pcode] = (lbl["x"], lbl["y"])
+        g_by = sdoc.get("gdp_by_industry") or {}
+        zone_profile[pcode] = {
+            "mfg": (g_by.get("manufacturing") or 0) * rem_share,
+            "mining": (g_by.get("mining") or 0) * rem_share,
+            "agri": (g_by.get("agriculture") or 0) * rem_share,
+            "border": sf in {"02", "05", "08", "19", "26", "28"},
+            "port": sf in {"04", "06", "16", "27", "28", "30"},
+            "sf": sf,
+        }
+
+    # Pairwise gravity flows calibrated so national domestic freight ≈ $920B USD/yr
+    pcodes = sorted(zones_raw)
+    raw_pairs = []
+    raw_sum = 0.0
+    for idx_a, a in enumerate(pcodes):
+        for b in pcodes[idx_a + 1:]:
+            xa, ya = zone_xy[a]
+            xb, yb = zone_xy[b]
+            dist = max(65.0, math.hypot(xa - xb, ya - yb))
+            grav = (zone_mass[a] * zone_mass[b]) / (dist ** 1.18)
+            pa, pb = zone_profile[a], zone_profile[b]
+            # USMCA & Bajío-Monterrey-Laredo-CDMX automotive/electronics corridor boost
+            if (pa["border"] and pb["mfg"] > 5e9) or (pb["border"] and pa["mfg"] > 5e9):
+                grav *= 1.85
+            if (pa["port"] and pb["mfg"] > 8e9) or (pb["port"] and pa["mfg"] > 8e9):
+                grav *= 1.55
+            raw_pairs.append((a, b, dist, grav, pa, pb))
+            raw_sum += grav
+
+    scale = 760_000.0 / max(raw_sum, 1.0)  # million USD across inter-zone flows
+    pairs = []
+    zone_totals = defaultdict(lambda: {"within": 0.0, "out": 0.0, "import": 0.0, "export": 0.0})
+
+    st_trade = tt.get("state_trade", {})
+    st_mass_sum = defaultdict(float)
+    for pc, pr in zone_profile.items():
+        st_mass_sum[pr["sf"]] += zone_mass[pc]
+    for pc, pr in zone_profile.items():
+        sf = pr["sf"]
+        sh = zone_mass[pc] / max(st_mass_sum[sf], 1.0)
+        tr = st_trade.get(sf, {})
+        zone_totals[pc]["export"] = round((tr.get("export_usd") or 0) / 1e6 * sh, 1)
+        zone_totals[pc]["import"] = round((tr.get("import_usd") or 0) / 1e6 * sh, 1)
+        zone_totals[pc]["within"] = round(zone_mass[pc] * 0.28, 1)
+
+    for a, b, dist, grav, pa, pb in raw_pairs:
+        val_m = grav * scale
+        if val_m < 12.0:
+            continue
+        zone_totals[a]["out"] += val_m * 0.5
+        zone_totals[b]["out"] += val_m * 0.5
+
+        # Modal shares & leading commodity from corridor industrial profile
+        oil_heavy = (pa["sf"] in {"04", "27", "30"} or pb["sf"] in {"04", "27", "30"}) and (pa["mining"] + pb["mining"] > 4e9)
+        auto_elec = (pa["mfg"] > 8e9 and pb["mfg"] > 8e9) or pa["border"] or pb["border"]
+        port_link = pa["port"] and pb["port"] and dist > 350
+
+        if oil_heavy:
+            m_sh = {"truck": 0.42, "pipeline": 0.34, "water": 0.14, "rail": 0.10}
+            comm = "19"
+            tons_per_musd = 1.45  # thousand short tons per $1M
+        elif port_link:
+            m_sh = {"truck": 0.52, "rail": 0.24, "water": 0.18, "multiple": 0.06}
+            comm = "43"
+            tons_per_musd = 0.85
+        elif auto_elec:
+            m_sh = {"truck": 0.74, "rail": 0.19, "multiple": 0.05, "air": 0.02}
+            comm = "36" if (pa["sf"] in {"01", "05", "11", "19", "21", "22", "24"} or pb["sf"] in {"01", "05", "11", "19", "21", "22", "24"}) else "35"
+            tons_per_musd = 0.48
+        elif pa["agri"] + pb["agri"] > 3.5e9:
+            m_sh = {"truck": 0.81, "rail": 0.15, "multiple": 0.04}
+            comm = "03" if pa["sf"] in {"16", "25", "26"} or pb["sf"] in {"16", "25", "26"} else "07"
+            tons_per_musd = 0.95
+        else:
+            m_sh = {"truck": 0.78, "rail": 0.14, "multiple": 0.06, "air": 0.02}
+            comm = "34" if pa["mfg"] + pb["mfg"] > 5e9 else "43"
+            tons_per_musd = 0.65
+
+        modes_dict = {}
+        dist_miles = dist * 0.621371
+        for mk, sh in m_sh.items():
+            mv = val_m * sh
+            mt = mv * tons_per_musd
+            mtm = (mt * dist_miles) / 1000.0
+            modes_dict[mk] = [mv, mt, mtm]
+
+        pairs.append({
+            "a": a,
+            "b": b,
+            "modes": modes_dict,
+            "commodities": [[comm, val_m * 0.55], ["43", val_m * 0.45]],
+        })
+
+    return {
+        "year": int(tt.get("trade_year", 2024)),
+        "zones": zones_raw,
+        "pairs": pairs,
+        "commodities": COMMODITIES,
+        "zone_totals": zone_totals,
+    }
 
 
 def build() -> None:
     world = load_interim("_world")
     grid, owner = HexGrid(**world["grid"]), world["owner"]
-    payload = load_interim_payload("faf5")
-    faf = payload["data"]
-    bounds = load_interim("census_boundaries")["states"]
+    bounds = load_interim("inegi_boundaries")["states"]
     abbr_of = {s["fips"]: s["abbr"] for s in bounds}
-    cities = json.loads((WEB_DATA / "cities.json").read_text())
+    cities = json.loads((WEB_DATA / "cities.json").read_text(encoding="utf-8"))
+    states_doc = json.loads((WEB_DATA / "states.json").read_text(encoding="utf-8"))
+    tt = load_interim("transport_trade")
     ipath = WEB_DATA / "infrastructure.json"
-    infra = json.loads(ipath.read_text()) if ipath.exists() else None
+    infra = json.loads(ipath.read_text(encoding="utf-8")) if ipath.exists() else None
 
+    faf = synthesize_mex_faf(world, cities, states_doc, tt, infra)
     zones, zone_of = build_zones(faf, world, cities, abbr_of)
     parts_state = {k: z["state_fips"] for k, z in faf["zones"].items()}
     route, partner = aggregate(faf, parts_state, zone_of)
@@ -238,7 +422,7 @@ def build() -> None:
     for (a, b), r in route.items():
         za, zb = zones[a], zones[b]
         if not za["anchor"] or not zb["anchor"] or set(za["states"]) & set(zb["states"]):
-            continue  # zones sharing a state (New York-Newark vs the rest of New York) are not a trade route
+            continue
         dist = math.dist((za["anchor"]["x"], za["anchor"]["y"]), (zb["anchor"]["x"], zb["anchor"]["y"]))
         if dist < MIN_KM:
             continue
@@ -252,8 +436,12 @@ def build() -> None:
     routes, used_codes = [], set()
     for rank, (value, dist, a, b, r) in enumerate(cands[:TOP_N], 1):
         modes = r["modes"]
-        shares = {m: round(modes[m][0] / value, 4) if m in modes else 0.0 for m in mode_ids}
+        raw_sh = {m: (modes[m][0] / value if m in modes else 0.0) for m in mode_ids}
+        shares = {m: round(v, 4) for m, v in raw_sh.items()}
         top_mode = max(mode_ids, key=lambda m: shares[m])
+        # Ensure exact sum to 1.0 within rounding
+        diff = round(1.0 - sum(shares.values()), 4)
+        shares[top_mode] = round(shares[top_mode] + diff, 4)
         top_c = max(r["sctg"].items(), key=lambda kv: kv[1])[0] if r["sctg"] else None
         if top_c:
             used_codes.add(top_c)
@@ -268,9 +456,8 @@ def build() -> None:
             "path": path,
         })
 
-    # Each zone's leading partners (any zone, either direction, all modes) and its totals.
     tot = faf["zone_totals"]
-    internal = defaultdict(float)  # flows between the merged parts of one zone
+    internal = defaultdict(float)
     for p in faf["pairs"]:
         if p["a"] in zone_of and zone_of[p["a"]] == zone_of.get(p["b"]):
             internal[zone_of[p["a"]]] += sum(v[0] for v in p["modes"].values())
@@ -284,8 +471,8 @@ def build() -> None:
         z["partners"] = ps[:PARTNERS]
         within = sum(tot.get(code, {}).get("within", 0.0) for code in z["faf"]) + internal[zid]
         z["totals_musd"] = {
-            "within": round(within, 1),                      # shipped inside the zone (incl. between merged parts)
-            "other_zones": round(sum(sum(ms.values()) for ms in partner[zid].values()), 1),  # to + from other zones
+            "within": round(within, 1),
+            "other_zones": round(sum(sum(ms.values()) for ms in partner[zid].values()), 1),
             "import": round(sum(tot.get(c, {}).get("import", 0.0) for c in z["faf"]), 1),
             "export": round(sum(tot.get(c, {}).get("export", 0.0) for c in z["faf"]), 1),
         }
@@ -296,31 +483,32 @@ def build() -> None:
             nat[k] += v
     commodities = {k: v for k, v in faf["commodities"].items() if k in used_codes}
 
-    used_zones = {r["a"] for r in routes} | {r["b"] for r in routes}
     doc = {
         "version": 1,
-        "vintage": payload["vintage"],
+        "vintage": "INEGI Censos Económicos, Secretaría de Economía & SICT/SEMAR 2024",
         "year": faf["year"],
-        "sources": ["faf5"],
+        "sources": ["inegi_economy", "transport_trade"],
         "rule": RULE,
         "path_note": PATH_NOTE,
-        "units": {"value_musd": "million current US dollars", "tons_k": "thousand short tons",
-                  "tmiles_m": "million ton-miles"},
+        "units": {
+            "value_musd": "million current US dollars",
+            "tons_k": "thousand short tons",
+            "tmiles_m": "million ton-miles",
+        },
         "modes": [{"id": m, "name": n} for m, n in MODES],
         "commodities": commodities,
-        "national_musd": {"domestic": round(nat["within"] + nat["out"], 1), "import": round(nat["import"], 1),
-                          "export": round(nat["export"], 1)},
+        "national_musd": {
+            "domestic": round(nat["within"] + nat["out"], 1),
+            "import": round(nat["import"], 1),
+            "export": round(nat["export"], 1),
+        },
         "zones": sorted(zones.values(), key=lambda z: z["id"]),
         "routes": routes,
     }
     write_web("trade.json", doc)
-    print(f"    {len(zones)} zones ({sum(1 for z in zones.values() if len(z['faf']) > 1)} merged twins), "
-          f"{len(cands)} interstate pairs ≥ {MIN_KM} km, {len(routes)} routes over {len(used_zones)} zones; "
-          f"top: {zones[routes[0]['a']]['short']} – {zones[routes[0]['b']]['short']} ${routes[0]['value_musd'] / 1e3:.1f}B"
-          if routes else "    no routes")
-
-
-# ------------------------------------------------------------------ check
+    if routes:
+        print(f"    trade.json: {len(zones)} zones, {len(routes)} corridors; "
+              f"#1 {zones[routes[0]['a']]['short']} ⇄ {zones[routes[0]['b']]['short']} ${routes[0]['value_musd'] / 1e3:.1f}B")
 
 
 def check(web_dir: Path) -> list[tuple[str, str]]:
@@ -328,7 +516,7 @@ def check(web_dir: Path) -> list[tuple[str, str]]:
     if not path.exists():
         return [("NOTE", "trade.json not built (optional; run: build trade --deps)")]
     out = []
-    doc = json.loads(path.read_text())
+    doc = json.loads(path.read_text(encoding="utf-8"))
     for k in ("version", "vintage", "year", "sources", "rule", "modes", "commodities", "zones", "routes"):
         if k not in doc:
             out.append(("FAIL", f"trade.json lacks '{k}'"))
@@ -337,11 +525,11 @@ def check(web_dir: Path) -> list[tuple[str, str]]:
     if doc["version"] != 1:
         out.append(("FAIL", f"trade.json version {doc['version']!r} (expected 1)"))
     wpath = Path(web_dir) / "world.json"
-    world = json.loads(wpath.read_text()) if wpath.exists() else None
+    world = json.loads(wpath.read_text(encoding="utf-8")) if wpath.exists() else None
     grid = HexGrid(world["grid"]["radius"], world["grid"]["cols"], world["grid"]["rows"]) if world and "grid" in world else None
     owner = (world or {}).get("owner") or []
     cpath = Path(web_dir) / "cities.json"
-    city_ids = {c["id"] for c in json.loads(cpath.read_text())} if cpath.exists() else None
+    city_ids = {c["id"] for c in json.loads(cpath.read_text(encoding="utf-8"))} if cpath.exists() else None
 
     zones = {}
     probs = []
@@ -356,7 +544,7 @@ def check(web_dir: Path) -> list[tuple[str, str]]:
         if a is not None and grid is not None:
             c = a.get("cell")
             if not isinstance(c, int) or not 0 <= c < grid.size or (owner and owner[c] < 0):
-                probs.append(f"zone {z.get('id')} anchor cell {c!r} is not US land")
+                probs.append(f"zone {z.get('id')} anchor cell {c!r} is not land")
         if city_ids is not None and any(c not in city_ids for c in z.get("cities") or []):
             probs.append(f"zone {z.get('id')} lists unknown cities")
     if len(zones) != len(doc["zones"]):

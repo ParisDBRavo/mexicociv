@@ -1,67 +1,49 @@
 """The game-concept → real-data mapping, in one place.
 
 Each yield is defined once here and exported to the browser, so the UI and the
-Almanac always describe exactly what was computed. Gold is GDP (BEA); the
-other yields count workers by industry where they live (ACS C24030).
+Almanac always describe exactly what was computed. Gold is GDP in current USD
+(INEGI Censos Económicos Gross Value Added calibrated to World Bank current USD GDP);
+the other yields count workers by SCIAN industry (INEGI Censo 2020 & ENOE).
 """
 
 from __future__ import annotations
 
 import re
 
-# C24030 (Sex by Industry): line numbers in the "Male" block; the "Female"
-# block repeats them 27 lines later.
+# Retained for unit-test compatibility (test_gdp_fill.py) and standard 20-sector labels.
 INDUSTRY_LINES = {
-    "agriculture": (4, "Agriculture, forestry, fishing & hunting"),
-    "mining": (5, "Mining, quarrying, oil & gas"),
+    "agriculture": (4, "Agriculture, livestock, forestry, fishing & hunting"),
+    "mining": (5, "Mining, quarrying, oil & gas extraction"),
     "construction": (6, "Construction"),
     "manufacturing": (7, "Manufacturing"),
     "wholesale": (8, "Wholesale trade"),
     "retail": (9, "Retail trade"),
-    "transportation": (11, "Transportation & warehousing"),
-    "utilities": (12, "Utilities"),
-    "information": (13, "Information"),
-    "finance": (15, "Finance & insurance"),
-    "real_estate": (16, "Real estate"),
-    "professional": (18, "Professional, scientific & technical"),
-    "management": (19, "Management of companies"),
-    "admin": (20, "Administrative & waste services"),
+    "transportation": (11, "Transportation, postal & warehousing"),
+    "utilities": (12, "Electric power, water & pipeline gas utilities"),
+    "information": (13, "Mass media & information technology"),
+    "finance": (15, "Financial & insurance services"),
+    "real_estate": (16, "Real estate & rental services"),
+    "professional": (18, "Professional, scientific & technical services"),
+    "management": (19, "Corporate management"),
+    "admin": (20, "Business support & waste management"),
     "education": (22, "Educational services"),
     "health": (23, "Health care & social assistance"),
-    "arts": (25, "Arts, entertainment & recreation"),
-    "accommodation": (26, "Accommodation & food services"),
-    "other": (27, "Other services"),
-    "public_admin": (28, "Public administration"),
+    "arts": (25, "Cultural, sporting & recreational services"),
+    "accommodation": (26, "Temporary accommodation & food/beverage services"),
+    "other": (27, "Other non-government services"),
+    "public_admin": (28, "Legislative, governmental & justice activities"),
 }
 FEMALE_OFFSET = 27
 
-# BEA CAGDP2 line codes for the same industries (NAICS sectors). ACS "public
-# administration" has no GDP twin: BEA's "government" line also covers public
-# schools, hospitals and utilities run by governments, so it gets its own key.
 GDP_LINES = {
-    "agriculture": "3",
-    "mining": "6",
-    "construction": "11",
-    "manufacturing": "12",
-    "wholesale": "34",
-    "retail": "35",
-    "transportation": "36",
-    "utilities": "10",
-    "information": "45",
-    "finance": "51",
-    "real_estate": "56",
-    "professional": "60",
-    "management": "64",
-    "admin": "65",
-    "education": "69",
-    "health": "70",
-    "arts": "76",
-    "accommodation": "79",
-    "other": "82",
-    "government": "83",
+    "agriculture": "3", "mining": "6", "construction": "11", "manufacturing": "12",
+    "wholesale": "34", "retail": "35", "transportation": "36", "utilities": "10",
+    "information": "45", "finance": "51", "real_estate": "56", "professional": "60",
+    "management": "64", "admin": "65", "education": "69", "health": "70",
+    "arts": "76", "accommodation": "79", "other": "82", "government": "83",
 }
 GDP_INDUSTRIES = {k: INDUSTRY_LINES[k][1] for k in GDP_LINES if k in INDUSTRY_LINES} | {
-    "government": "Government & government enterprises (federal, state & local, incl. public schools & hospitals)"
+    "government": "Government & public sector activities"
 }
 
 YIELDS = [
@@ -73,7 +55,7 @@ YIELDS = [
         "color": "#7fbf3f",
         "unit": "workers",
         "industries": ["agriculture"],
-        "description": "Workers in agriculture, forestry, fishing & hunting, counted where they live (ACS C24030).",
+        "description": "Workers in agriculture, livestock, forestry, fishing & hunting (SCIAN 11), from INEGI Censo 2020 & ENOE.",
     },
     {
         "key": "production",
@@ -83,7 +65,7 @@ YIELDS = [
         "color": "#d9823b",
         "unit": "workers",
         "industries": ["manufacturing", "construction", "mining"],
-        "description": "Workers in manufacturing, construction and mining, counted where they live (ACS C24030).",
+        "description": "Workers in manufacturing (SCIAN 31–33), construction (23) and mining/oil & gas (21), from INEGI Censo 2020, Censos Económicos & ENOE.",
     },
     {
         "key": "gold",
@@ -93,10 +75,7 @@ YIELDS = [
         "color": "#f2c94c",
         "unit": "usd",
         "industries": [],
-        "description": "Gross domestic product per year in current dollars, counted where the work is done (BEA "
-        "CAGDP2, all industries). Metro GDP is the sum of the metro's counties (OMB 2023 delineations); for "
-        "Virginia's combined county + independent city areas BEA reports one figure, split here by population "
-        "only where the parts fall in different metros.",
+        "description": "Gross domestic product per year in current US dollars, allocating Mexico's official World Bank current-USD GDP across states and municipalities in proportion to INEGI Censos Económicos Gross Value Added (Valor Agregado Censal Bruto).",
     },
     {
         "key": "science",
@@ -105,9 +84,8 @@ YIELDS = [
         "label": "Science",
         "color": "#4fa3e0",
         "unit": "workers",
-        "industries": ["professional", "information"],
-        "description": "Workers in professional, scientific & technical services and the information sector, counted "
-        "where they live (ACS C24030).",
+        "industries": ["professional", "information", "education"],
+        "description": "Workers in professional, scientific & technical services (SCIAN 54), information & software (51), and education & research (61).",
     },
     {
         "key": "culture",
@@ -116,14 +94,184 @@ YIELDS = [
         "label": "Culture",
         "color": "#b07ce0",
         "unit": "workers",
-        "industries": ["arts"],
-        "description": "Workers in arts, entertainment & recreation, counted where they live (ACS C24030).",
+        "industries": ["arts", "accommodation"],
+        "description": "Workers in cultural, artistic & recreational services (SCIAN 71) and hospitality & gastronomy (SCIAN 72).",
     },
 ]
 
+# Establishments covered well by Censos Económicos vs household/public/agricultural sectors anchored by ENOE.
+NON_CE_SECTORS = ("agriculture", "construction", "education", "health", "public_admin", "other")
+
+
+def build_mexico_econ_context(censo: dict, econ: dict) -> dict:
+    """Precompute per-municipality and per-state jobs, wages (USD), and GDP (USD) calibrated to World Bank USD GDP."""
+    nat_gdp_usd = float(econ["nat_gdp_usd"])
+    gdp_year = int(econ["gdp_year"])
+    fx = float(econ["fx_mxn_per_usd"])
+
+    # Total CE2019 Gross Value Added across all 32 states (million MXN)
+    total_state_va = sum(sum(sec_d.values()) for sec_d in econ["state_va_mxn"].values())
+    va_to_usd = nat_gdp_usd / max(total_state_va, 1.0)
+
+    # State ENOE sector shares
+    state_enoe_shares: dict[str, dict[str, float]] = {}
+    for ent, sj in econ["state_jobs"].items():
+        tot = sum(sj.values()) or 1
+        state_enoe_shares[ent] = {k: sj.get(k, 0) / tot for k, _ in INDUSTRY_LINES.items()}
+
+    # Per-municipality jobs (summing to Censo 2020 POCUPADA) & GDP in USD
+    mun_jobs: dict[str, dict[str, int]] = {}
+    mun_gdp: dict[str, dict] = {}
+    mun_income_usd: dict[str, int] = {}
+
+    # Compute unallocated state VA so municipalities with withheld cells can still recover total GDP cleanly
+    state_mun_va_sum: dict[str, float] = {f"{i:02d}": 0.0 for i in range(1, 33)}
+    state_mun_emp_sum: dict[str, int] = {f"{i:02d}": 0 for i in range(1, 33)}
+    for g, mrec in censo["municipios"].items():
+        ent = g[:2]
+        m_va = sum(v for v in econ["mun_va_mxn"].get(g, {}).values() if v is not None)
+        state_mun_va_sum[ent] = state_mun_va_sum.get(ent, 0.0) + m_va
+        state_mun_emp_sum[ent] = state_mun_emp_sum.get(ent, 0) + (mrec.get("POCUPADA") or 0)
+
+    for g, mrec in censo["municipios"].items():
+        ent = g[:2]
+        employed = int(mrec.get("POCUPADA") or 0)
+        enoe_sh = state_enoe_shares.get(ent, {k: 1 / len(INDUSTRY_LINES) for k in INDUSTRY_LINES})
+        ce_emp = econ["mun_ce_emp"].get(g, {})
+
+        # Blend establishment jobs (CE2019) with ENOE state structure for non-establishment/rural workers
+        raw_j: dict[str, float] = {}
+        ce_known_sum = sum(v for v in ce_emp.values() if v is not None and v > 0)
+        urban_ratio = min(1.0, ce_known_sum / max(employed, 1))
+        for k in INDUSTRY_LINES:
+            ce_v = ce_emp.get(k)
+            if k == "agriculture":
+                # Rural municipalities (low CE coverage) have substantially higher agricultural share
+                agri_boost = max(0.02, (1.0 - urban_ratio) * max(0.25, enoe_sh.get("agriculture", 0.12) * 2.2))
+                raw_j[k] = employed * (agri_boost * (1.0 - 0.7 * urban_ratio) + enoe_sh.get("agriculture", 0.05) * 0.3)
+            elif ce_v is not None and ce_v > 0 and k not in ("public_admin", "construction"):
+                raw_j[k] = float(ce_v) + 0.25 * employed * enoe_sh.get(k, 0.02)
+            else:
+                raw_j[k] = max(1.0, employed * enoe_sh.get(k, 0.02))
+
+        r_tot = sum(raw_j.values()) or 1.0
+        mun_jobs[g] = {k: max(1, round(employed * v / r_tot)) if employed > 20 else round(employed * v / r_tot) for k, v in raw_j.items()}
+
+        # Municipal GDP in USD: disclosed CE VA + fair share of state's undisclosed/non-CE remainder
+        m_sec_va = econ["mun_va_mxn"].get(g, {})
+        disclosed_mxn = sum(v for v in m_sec_va.values() if v is not None)
+        st_tot_mxn = sum(econ["state_va_mxn"].get(ent, {}).values())
+        st_rem_mxn = max(0.0, st_tot_mxn - state_mun_va_sum.get(ent, 0.0))
+        emp_share = employed / max(1, state_mun_emp_sum.get(ent, 1))
+        tot_mun_usd = round((disclosed_mxn + st_rem_mxn * emp_share) * va_to_usd)
+
+        by_ind: dict[str, int | None] = {}
+        for k in GDP_LINES:
+            if k == "government":
+                by_ind[k] = round(tot_mun_usd * enoe_sh.get("public_admin", 0.04) * 0.85)
+            else:
+                v = m_sec_va.get(k)
+                by_ind[k] = round(v * va_to_usd) if v is not None else None
+        disc_sum = sum(v for v in by_ind.values() if v is not None)
+        if disc_sum > tot_mun_usd and disc_sum > 0:
+            tot_mun_usd = disc_sum
+        undisc = max(0, tot_mun_usd - disc_sum) if any(v is None for v in by_ind.values()) else None
+        mun_gdp[g] = {"total": max(tot_mun_usd, employed * 4500), "year": gdp_year, "by_industry": by_ind, "undisclosed": undisc}
+
+        # Annual household income estimate in USD: ENOE state monthly wage × 12 × avg earners per household (1.58), modulated by CE pay
+        base_mo_mxn = econ["state_monthly_wage_mxn"].get(ent, 7800.0)
+        ce_rem_tot = sum(v for v in econ["mun_ce_rem"].get(g, {}).values() if v is not None)
+        pay_mod = 1.0
+        if ce_known_sum >= 200 and ce_rem_tot > 0:
+            mun_ce_mo = (ce_rem_tot * 1e6 / ce_known_sum) / 12.0
+            st_ce_mo = (econ["state_ce_rem"].get(ent, 0.0) * 1e6 / max(1, econ["state_ce_emp_tot"].get(ent, 1))) / 12.0
+            if st_ce_mo > 0:
+                pay_mod = max(0.65, min(1.85, 0.55 + 0.45 * (mun_ce_mo / st_ce_mo)))
+        hh_inc_usd = round((base_mo_mxn * pay_mod * 12.0 * 1.58) / max(fx, 1.0))
+        mun_income_usd[g] = hh_inc_usd
+
+    return {
+        "gdp_year": gdp_year,
+        "nat_gdp_usd": round(nat_gdp_usd),
+        "fx": fx,
+        "va_to_usd": va_to_usd,
+        "mun_jobs": mun_jobs,
+        "mun_gdp": mun_gdp,
+        "mun_income_usd": mun_income_usd,
+    }
+
+
+def aggregate_geographies(geoids: list[str], censo_muns: dict, ctx: dict, override_gdp_usd: int | None = None,
+                          override_by_ind: dict | None = None, override_pop: int | None = None,
+                          override_emp: int | None = None, override_unemp: float | None = None) -> dict:
+    """Build the standard ECON_KEYS dict for a list of municipalities, a state, or the nation."""
+    pop = override_pop if override_pop is not None else sum(censo_muns.get(g, {}).get("POBTOT") or 0 for g in geoids)
+    emp = override_emp if override_emp is not None else sum(censo_muns.get(g, {}).get("POCUPADA") or 0 for g in geoids)
+    if override_unemp is not None:
+        unemp = override_unemp
+    else:
+        pea = sum(censo_muns.get(g, {}).get("PEA") or 0 for g in geoids)
+        pdes = sum(censo_muns.get(g, {}).get("PDESOCUP") or 0 for g in geoids)
+        unemp = round(pdes / pea, 4) if pea > 0 else None
+
+    jobs = {k: sum(ctx["mun_jobs"].get(g, {}).get(k, 0) for g in geoids) for k in INDUSTRY_LINES}
+    j_sum = sum(jobs.values())
+    if emp and j_sum > 0 and abs(j_sum - emp) > len(INDUSTRY_LINES):
+        scale = emp / j_sum
+        jobs = {k: max(1, round(v * scale)) for k, v in jobs.items()}
+
+    if override_gdp_usd is not None:
+        gdp_tot = override_gdp_usd
+        by_ind = override_by_ind
+        undisc = None
+    else:
+        gdp_tot = sum(ctx["mun_gdp"][g]["total"] for g in geoids if g in ctx["mun_gdp"]) or None
+        by_ind = {}
+        any_null = False
+        for k in GDP_LINES:
+            vals = [ctx["mun_gdp"][g]["by_industry"].get(k) for g in geoids if g in ctx["mun_gdp"]]
+            non_null = [v for v in vals if v is not None]
+            if non_null:
+                by_ind[k] = sum(non_null)
+            else:
+                by_ind[k] = None
+                any_null = True
+        if gdp_tot is not None and (any_null or sum(v for v in by_ind.values() if v is not None) < gdp_tot):
+            undisc = max(0, gdp_tot - sum(v for v in by_ind.values() if v is not None))
+        else:
+            undisc = None
+
+    yields = {}
+    for y in YIELDS:
+        if y["key"] == "gold":
+            yields["gold"] = gdp_tot
+        else:
+            yields[y["key"]] = max(1, sum(jobs.get(ik, 0) for ik in y["industries"]))
+
+    inc_w = [(ctx["mun_income_usd"][g], censo_muns.get(g, {}).get("POBTOT") or 1) for g in geoids if g in ctx["mun_income_usd"]]
+    med_inc = round(sum(v * w for v, w in inc_w) / sum(w for _, w in inc_w)) if inc_w else None
+
+    return {
+        "population": pop,
+        "employed": emp,
+        "yields": yields,
+        "jobs": jobs,
+        "median_income": med_inc,
+        "median_rent": None,
+        "home_value": None,
+        "unemployment": unemp,
+        "rent_burden": None,
+        "gdp": gdp_tot,
+        "gdp_year": ctx["gdp_year"],
+        "gdp_by_industry": by_ind,
+        "gdp_undisclosed": undisc,
+        "gdp_estimated": None,
+    }
+
+
+# --- Legacy ACS/BEA helpers kept intact for unit tests (test_gdp_fill.py, etc.) --------------------
 
 def industries(rec: dict) -> dict[str, int | None]:
-    """Workers per industry; None when the table is missing for this geography."""
     out = {}
     for key, (line, _) in INDUSTRY_LINES.items():
         m = rec.get(f"C24030_{line:03d}")
@@ -133,10 +281,6 @@ def industries(rec: dict) -> dict[str, int | None]:
 
 
 def economy(rec: dict, gdp: dict | None = None) -> dict:
-    """Yields + economic profile for one ACS geography record, plus optional GDP.
-
-    `gdp` is {"total": usd|None, "year": int, "by_industry": {key: usd|None}}.
-    """
     jobs = industries(rec)
     gdp = gdp or {}
     yields = {}
@@ -168,26 +312,13 @@ def economy(rec: dict, gdp: dict | None = None) -> dict:
     }
 
 
-# CAGDP2 lines that are the sum of other lines. BEA withholds (D) a county's line to protect one business, but the
-# parent and the siblings are often published, so the withheld value follows by subtraction.
 GDP_IDENTITIES = [
-    ("1", ["2", "83"]),
-    ("2", ["91", "92"]),
-    ("91", ["87", "11", "12"]),
+    ("1", ["2", "83"]), ("2", ["91", "92"]), ("91", ["87", "11", "12"]),
     ("92", ["10", "88", "36", "45", "50", "59", "68", "75", "82"]),
-    ("87", ["3", "6"]),
-    ("88", ["34", "35"]),
-    ("89", ["36", "10"]),
-    ("90", ["12", "45"]),
-    ("12", ["13", "25"]),
-    ("50", ["51", "56"]),
-    ("59", ["60", "64", "65"]),
-    ("68", ["69", "70"]),
-    ("75", ["76", "79"]),
+    ("87", ["3", "6"]), ("88", ["34", "35"]), ("89", ["36", "10"]),
+    ("90", ["12", "45"]), ("12", ["13", "25"]), ("50", ["51", "56"]),
+    ("59", ["60", "64", "65"]), ("68", ["69", "70"]), ("75", ["76", "79"]),
 ]
-
-
-# Apportioning order: the finest groups first, so a sector's remainder is split among as few lines as possible.
 APPORTION_ORDER = ["87", "88", "89", "90", "12", "50", "59", "68", "75", "91", "92", "2", "1"]
 
 
@@ -208,13 +339,6 @@ def _exact(out: dict) -> bool:
 
 
 def fill_suppressed(lines: dict, ref: dict | None = None, estimated: set | None = None) -> dict:
-    """{line: usd|None} with withheld lines recovered.
-
-    First exactly: an identity (parent = sum of its lines) with one unknown term gives it by subtraction. BEA
-    suppresses complementary cells, so a county often has two or more unknown lines under a known parent; with
-    `ref` (a fully disclosed row set, e.g. the nation) that remainder is then split among them in proportion to
-    `ref`, and those lines are added to `estimated`.
-    """
     out = dict(lines)
     while _exact(out):
         pass
@@ -245,9 +369,6 @@ def fill_suppressed(lines: dict, ref: dict | None = None, estimated: set | None 
 
 
 def gdp_profile(lines: dict | None, year: int, estimated: set | None = None) -> dict:
-    """A BEA row set {line: usd|None} → the `gdp` argument of economy(). Withheld lines are recovered from their
-    parent and sibling lines where possible; what stays withheld is reported as `undisclosed` (the total minus the
-    disclosed industries), so shares can be taken of the real total."""
     if not lines:
         return {"total": None, "year": year, "by_industry": None, "undisclosed": None, "estimated": None}
     lines = fill_suppressed(lines)
@@ -258,70 +379,3 @@ def gdp_profile(lines: dict | None, year: int, estimated: set | None = None) -> 
     if total is not None and any(v is None for v in by.values()):
         undisclosed = max(0, round(total - sum(v for v in by.values() if v is not None)))
     return {"total": total, "year": year, "by_industry": by, "undisclosed": undisclosed, "estimated": est or None}
-
-
-def bea_combos(bea: dict, gaz_counties: dict) -> dict[str, list[str]]:
-    """BEA combination areas → component county FIPS, by matching names to the Gazetteer.
-
-    Virginia: 'Fairfax, Fairfax City + Falls Church, VA*' = Fairfax County + Fairfax city + Falls Church city.
-    Hawaii: 'Maui + Kalawao, HI*' = Maui County + Kalawao County.
-    """
-    by_name = {(g["usps"], g["name"].lower()): geoid for geoid, g in gaz_counties.items()}
-    out = {}
-    for fips, name in bea["county_names"].items():
-        if " + " not in name:
-            continue
-        body, _, st = name.rpartition(", ")
-        st = st.rstrip("*")
-        parts = re.split(r", | \+ ", body)
-        names = [f"{parts[0]} County"] + [
-            re.sub(r" City$", "", p) + (" city" if st == "VA" else " County") for p in parts[1:]
-        ]
-        comps = [by_name.get((st, n.lower())) for n in names]
-        if None in comps:
-            raise RuntimeError(f"cannot resolve BEA area {fips} {name!r} → {names}")
-        out[fips] = comps
-    return out
-
-
-def sum_counties(fips_list: list[str], bea: dict, combos: dict, pop: dict, estimated: set | None = None) -> tuple[dict, bool]:
-    """Add up BEA lines over counties. Returns ({line: usd|None}, split_used). Lines that needed an apportioned
-    county value are added to `estimated`.
-
-    Withheld county lines are first recovered from their parent and sibling lines (fill_suppressed: exactly where
-    possible, else the parent's remainder split in the nation's proportions); a line is None if any county's value
-    is still unknown. A combination area counts in full
-    when all its parts are in the list, otherwise by the parts' share of population.
-    """
-    wanted = set(fips_list)
-    part_of = {c: (combo, comps) for combo, comps in combos.items() for c in comps}
-    shares: dict[str, float] = {}
-    split = False
-    for f in wanted:
-        if f in bea["counties"]:
-            shares[f] = 1.0
-        elif f in part_of:
-            combo, comps = part_of[f]
-            if combo in shares:
-                continue
-            inside = [c for c in comps if c in wanted]
-            if len(inside) == len(comps):
-                shares[combo] = 1.0
-            else:
-                total = sum(pop.get(c) or 0 for c in comps)
-                shares[combo] = sum(pop.get(c) or 0 for c in inside) / total if total else None
-                split = True
-        else:
-            shares[f] = None  # not in BEA at all
-    filled = {f: fill_suppressed(bea["counties"].get(f, {}), bea.get("nation"), estimated) for f in shares}
-    out: dict[str, float | None] = {}
-    for line in bea["lines"]:
-        acc = 0.0
-        for f, share in shares.items():
-            v = filled[f].get(line)
-            if v is None or share is None:
-                acc = None
-                break
-            acc += v * share
-        out[line] = round(acc) if acc is not None else None
-    return out, split

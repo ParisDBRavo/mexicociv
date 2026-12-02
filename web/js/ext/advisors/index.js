@@ -12,6 +12,23 @@ import { emblem } from "./core/emblems.js";
 import { frameNation } from "./core/frame.js";
 import { esc, el } from "./core/util.js";
 import { icon } from "../../ui/icon.js";
+import { tr } from "../../i18n.js";
+
+const ADV_ES = {
+  energy: ["Energía y Recursos", "Ministro de Energía", "Centrales eléctricas CFE/PIE, grandes minas y cuencas petroleras y de gas CNH."],
+  economy: ["Economía", "Tesorero", "Quién produce qué: PIB en USD por sector SCIAN y las metrópolis líderes."],
+  people: ["Población y Lenguas", "Guardián del Censo", "Dónde vive la población, crecimiento, lenguas indígenas y migración."],
+  prosperity: ["Prosperidad y Remesas", "Mayordomo del Bienestar", "Ingresos, pobreza multidimensional CONEVAL, desigualdad Gini y remesas Banxico."],
+  knowledge: ["Conocimiento", "Gran Académico", "Licenciatura y posgrado, internet en el hogar y fuerza laboral científica."],
+  land: ["Territorio y Biomas", "Agrimensor General", "Bosques, selvas, tierras agrícolas, matorral desértico y zonas urbanas."],
+  military: ["Fuerzas Armadas", "General", "Regiones Militares SEDENA, Bases Aéreas FAM, Regiones Navales SEMAR y presupuesto."],
+  commerce: ["Comercio y Transporte", "Maestro de Rutas", "Grandes corredores de carga interestatal, puertos SEMAR y aeropuertos AFAC."],
+  culture: ["Cultura y Maravillas", "Guardián de Maravillas", "Parques CONANP, pirámides INAH, universidades, bienestar y riesgos CENAPRED."],
+  explorer: ["Explorador", "Cartógrafo", "Cruza y grafica cualquier indicador por estado, zona metropolitana o municipio."],
+};
+const advName = (a) => tr(a.name, ADV_ES[a.id]?.[0] || a.name);
+const advRole = (a) => tr(a.role, ADV_ES[a.id]?.[1] || a.role);
+const advBlurb = (a) => tr(a.blurb, ADV_ES[a.id]?.[2] || a.blurb);
 
 export const ADVISORS = [
   { id: "energy", name: "Energy & Resources", role: "Minister of Power", color: "#d98a2b", dark: "#3a1f08", blurb: "Where the power comes from, and what lies underground.", load: () => import("./views/energy.js") },
@@ -69,11 +86,11 @@ export function install(app) {
 
   // --- top-bar button ---------------------------------------------------------------------------------------------
   const btn = app.ui.addTopButton({
-    id: "btn-advisors", icon: "g-people", label: "Advisors", title: "Advisors: explore the data behind the map",
+    id: "btn-advisors", icon: "g-people", label: tr("Advisors", "Consejeros"), title: tr("Advisors: explore the data behind the map", "Consejeros: explora los datos detrás del mapa"),
     onClick: () => (app.mode === "advisor" ? app.setMode(null) : app.setMode("advisor", { id: lastId })),
   });
   if (btn) {
-    btn.innerHTML = `<svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5 3 7v2h18V7z" fill="currentColor"/><path d="M5 10.5h2.6v7H5zM10.7 10.5h2.6v7h-2.6zM16.4 10.5H19v7h-2.6zM3.5 19h17v2.5h-17z" fill="currentColor"/></svg><span class="lbl">Advisors</span>`;
+    btn.innerHTML = `<svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2.5 3 7v2h18V7z" fill="currentColor"/><path d="M5 10.5h2.6v7H5zM10.7 10.5h2.6v7h-2.6zM16.4 10.5H19v7h-2.6zM3.5 19h17v2.5h-17z" fill="currentColor"/></svg><span class="lbl">${tr("Advisors", "Consejeros")}</span>`;
     btn.setAttribute("aria-pressed", "false");
   }
   app.on("mode", ({ name }) => btn?.setAttribute("aria-pressed", String(name === "advisor")));
@@ -239,16 +256,29 @@ export function install(app) {
   function titleHtml(adv) {
     return `<div class="adv-title" style="--adv:${adv.color}">
       ${emblem(adv, 64)}
-      <div class="adv-titles"><div class="adv-kind">${esc(adv.role)}</div><h2>${esc(adv.name)}</h2><p>${esc(adv.blurb)}</p></div>
+      <div class="adv-titles"><div class="adv-kind">${esc(advRole(adv))}</div><h2>${esc(advName(adv))}</h2><p>${esc(advBlurb(adv))}</p></div>
     </div>`;
   }
 
+  const GROUP_LABEL_ES = {
+    "Wealth and work": "Riqueza y trabajo",
+    "People and land": "Población, cultura y territorio",
+    Defense: "Defensa",
+    "Your own questions": "Tus propias consultas",
+  };
+
   function councilHtml() {
-    return `<div class="adv-title council"><div class="adv-titles"><div class="adv-kind">Your council</div><h2>Advisors</h2>
-      <p>Each advisor opens a dashboard on one part of the real economy. Hover anything to see it on the map; hover the map to find it in the charts; click to drill in.</p></div></div>
-      ${COUNCIL.map((g) => `<h4 class="adv-council-h">${esc(g.label)}</h4><div class="adv-council">${g.ids.map((id) => byId.get(id)).filter(Boolean).map((a) => `<button type="button" class="adv-card" data-adv="${a.id}" style="--adv:${a.color}">
-        ${emblem(a, 48)}<span class="t"><span class="r">${esc(a.role)}</span><b>${esc(a.name)}</b><span class="d">${esc(a.blurb)}</span></span></button>`).join("")}</div>`).join("")}
-      <p class="adv-note pad">All figures are public data: Census ACS and population estimates, BEA GDP, BLS QCEW, EIA and MSHA site lists, USGS land cover, DoD installation and spending files, FHWA freight flows, USACE and FAA traffic, NPS visits, NSF research spending, the U.S. Religion Census, CDC PLACES, FEMA and NOAA. Each dashboard lists its sources and caveats at the bottom.</p>`;
+    return `<div class="adv-title council"><div class="adv-titles"><div class="adv-kind">${tr("Your council", "Tu consejo")}</div><h2>${tr("Advisors", "Consejeros")}</h2>
+      <p>${tr(
+        "Each advisor opens an interactive dashboard on Mexico's real geography, economy and society. Hover any bar or row to highlight it on the map; click to drill in.",
+        "Cada consejero abre un tablero interactivo sobre la geografía, economía y sociedad de México. Pasa el cursor sobre cualquier barra o fila para verla en el mapa; haz clic para profundizar.",
+      )}</p></div></div>
+      ${COUNCIL.map((g) => `<h4 class="adv-council-h">${esc(tr(g.label, GROUP_LABEL_ES[g.label] || g.label))}</h4><div class="adv-council">${g.ids.map((id) => byId.get(id)).filter(Boolean).map((a) => `<button type="button" class="adv-card" data-adv="${a.id}" style="--adv:${a.color}">
+        ${emblem(a, 48)}<span class="t"><span class="r">${esc(advRole(a))}</span><b>${esc(advName(a))}</b><span class="d">${esc(advBlurb(a))}</span></span></button>`).join("")}</div>`).join("")}
+      <p class="adv-note pad">${tr(
+        "All figures trace to public datasets: INEGI Censo 2020, Censos Económicos & ENOE, CONAPO, World Bank USD GDP, CONEVAL, Banxico remittances, CONAGUA hydrological basins, INAH, CONANP, ANUIES, SECTUR Pueblos Mágicos, SGM/CFE, SEMAR, AFAC & CENAPRED.",
+        "Todas las cifras provienen de fuentes públicas: INEGI Censo 2020, Censos Económicos y ENOE, CONAPO, PIB USD del Banco Mundial, CONEVAL, remesas Banxico, cuencas CONAGUA, INAH, CONANP, ANUIES, Pueblos Mágicos SECTUR, SGM/CFE, SEMAR, AFAC y CENAPRED.",
+      )}</p>`;
   }
 
   // --- map → dashboard --------------------------------------------------------------------------------------------
@@ -335,6 +365,15 @@ export function install(app) {
         if (app.mode !== "advisor" || (id || "council") !== current) app.setMode("advisor", { id });
       } else if (app.mode === "advisor") app.setMode(null);
     },
+  });
+
+  app.on("lang", () => {
+    data = null;
+    dataP = null;
+    if (app.mode === "advisor") {
+      dock?.querySelector(".adv-root")?.remove();
+      show(current === "council" ? null : current, app.modeParams || {});
+    }
   });
 
   app.advisors = { list: ADVISORS, open: (id, params) => switchTo(id, params), get current() { return current; }, data: () => data, ensureData };

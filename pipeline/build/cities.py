@@ -1,84 +1,41 @@
-"""Cities = metro/micro areas with ACS 1-year data, placed at their principal city.
+"""Cities = Mexican Zonas Metropolitanas & Urban Centres (Sistema Urbano Nacional - SUN), placed at their principal city.
 
-Each city keeps its true position (x, y) and gets one land cell for its banner:
-the cell under the principal city, snapped to the nearest US land cell when that
-is water or foreign, and nudged up to 2 rings away when a bigger city already
-holds it. GDP (Gold) is the sum of the metro's counties from BEA CAGDP2.
-Population growth (2021 → the ACS year) comes from the Census population estimates, which
-cover every year on today's metro borders (see growth.py).
-For the City view each city also gets its member counties, a hex footprint (cells where most
-county samples are member counties), its yearly population series, ranks among all cities and
-its 5 nearest peers by population (see docs/DATA_CONTRACTS.md).
+Writes web/data/cities.json and web/data/nation.json (see docs/DATA_CONTRACTS.md).
 """
 
 from __future__ import annotations
 
 import math
-import re
 
 from ..core.geo import MapProjection
 from ..core.hexgrid import HexGrid
-from ..core.store import load_interim, load_interim_payload, write_web
-from .growth import Growth
-from .yields import GDP_INDUSTRIES, INDUSTRY_LINES, YIELDS, bea_combos, economy, gdp_profile, sum_counties
+from ..core.store import load_interim, write_web
+from ..sources.inegi_boundaries import STATES_META
+from .growth import rate
+from .yields import GDP_INDUSTRIES, INDUSTRY_LINES, YIELDS, aggregate_geographies, build_mexico_econ_context
 
-REQUIRES = ["_world", "census_gazetteer", "acs_1yr", "acs_5yr", "cbsa_delineation", "bea_gdp", "pep_population"]
+REQUIRES = ["_world", "inegi_boundaries", "inegi_censo", "datamexico_censo", "inegi_economy"]
 PRODUCES = ["cities.json", "nation.json"]
 
-NON_CONUS = {"AK", "HI", "PR"}
-CAPITAL_CBSA = "47900"  # Washington-Arlington-Alexandria, DC-VA-MD-WV
-DISPLAY_NAME = {"Boise City": "Boise"}  # official CBSA names that read oddly on a map
-HYPHENATED = {"Winston-Salem", "Wilkes-Barre", "Sedro-Woolley", "Lee's Summit", "Coeur d'Alene"}
-PLACE_SUFFIX = re.compile(
-    r" (city|town|village|borough|municipality|CDP|city and borough|urban county|"
-    r"metropolitan government|consolidated government|unified government)\b.*$"
-)
+CAPITAL_ID = "90901"  # Zona Metropolitana del Valle de México (Ciudad de México)
+MIN_URBAN_POP = 35_000  # non-metro SUN urban centres below 35k are skipped if crowded; all Zonas Metropolitanas kept
+GROWTH_YEARS = [2020, 2025]
 
-
-def parse_cbsa_name(full: str) -> tuple[str, list[str]]:
-    """'Dallas-Fort Worth-Arlington, TX Metro Area' → ('Dallas', ['TX'])."""
-    base = re.sub(r" (Metro|Micro) Area$", "", full)
-    cities, _, states = base.rpartition(", ")
-    first = cities
-    for h in HYPHENATED:
-        if cities.startswith(h):
-            first = h
-            break
-    else:
-        first = re.split(r"--|-|/", cities)[0]
-    return first.strip(), states.split("-")
-
-
-def name_matches(pname: str, name: str) -> bool:
-    return pname == name or pname.startswith((name + " ", name + "-", name + "/"))
-
-
-def principal_place(places_by_state: dict, name: str, state: str):
-    """Fallback: the Gazetteer place best matching `name` in `state` (exact name first, then largest)."""
-    best = None
-    for p in places_by_state.get(state, ()):
-        pname = p["name"]
-        if not name_matches(pname, name):
-            continue
-        rest = PLACE_SUFFIX.sub("", pname)
-        exact = rest == name or rest.startswith(name + "-")
-        score = (exact, p["aland_km2"])
-        if best is None or score > best[0]:
-            best = (score, p)
-    return best[1] if best else None
-
-
-def delineated_place(principals: list[dict], places_by_geoid: dict, name: str, states: list[str]):
-    """The OMB principal city that the CBSA title names first, as a Gazetteer place."""
-    for p in principals:
-        place = places_by_geoid.get(p["place_geoid"])
-        if place and name_matches(PLACE_SUFFIX.sub("", p["name"]), name) and place["usps"] in states:
-            return place
-    return None
+# Display-name overrides so regional metro titles read naturally on a map banner
+DISPLAY_NAME = {
+    "Valle de México": "Ciudad de México",
+    "Puebla-Tlaxcala": "Puebla",
+    "La Laguna": "Torreón",
+    "Tampico": "Tampico",
+    "Poza Rica": "Poza Rica",
+    "Orizaba": "Orizaba",
+    "Minatitlán": "Coatzacoalcos-Minatitlán",
+    "Guaymas": "Guaymas",
+    " San Francisco del Rincón": "San Francisco del Rincón",
+}
 
 
 def ring_search(grid: HexGrid, start: int, max_rings: int):
-    """Yield (ring, cell) for every cell within `max_rings` steps of `start`, nearest rings first."""
     seen = {start}
     frontier = [start]
     yield 0, start
@@ -94,7 +51,6 @@ def ring_search(grid: HexGrid, start: int, max_rings: int):
 
 
 def nearest_land(grid: HexGrid, owner: list[int], cell: int, x: float, y: float, state: int, max_rings=8):
-    """Nearest US land cell to (x, y), preferring `state`: the first ring with land, plus one more."""
     found_ring = None
     best = None
     for ring, c in ring_search(grid, cell, max_rings):
@@ -111,7 +67,6 @@ def nearest_land(grid: HexGrid, owner: list[int], cell: int, x: float, y: float,
 
 
 def free_cell(grid: HexGrid, owner, taken: set, cell: int, x: float, y: float, state: int, max_rings=2):
-    """Nearest untaken land cell within `max_rings`, preferring `state`; None if there is none."""
     best = None
     for ring, c in ring_search(grid, cell, max_rings):
         if owner[c] < 0 or c in taken:
@@ -123,13 +78,13 @@ def free_cell(grid: HexGrid, owner, taken: set, cell: int, x: float, y: float, s
     return best[1] if best else None
 
 
-FOOTPRINT_MAJORITY = 4  # of a cell's 7 county samples
+FOOTPRINT_MAJORITY = 4
 PEERS = 5
 RANK_KEYS = ["population", "gdp", "gdp_per_capita", "growth"] + [y["key"] for y in YIELDS]
 
 
 def footprints(world: dict, members: dict[str, list[str]]) -> dict[str, set[int]]:
-    """CBSA code → US land cells where at least FOOTPRINT_MAJORITY of the 7 county samples are member counties."""
+    """SUN id → Mexican land cells where at least FOOTPRINT_MAJORITY of the 7 county samples are member municipios."""
     cbsa_of = {g: code for code, geoids in members.items() for g in geoids}
     by_index = [cbsa_of.get(g) for g in world["counties"]]
     out: dict[str, set[int]] = {}
@@ -148,7 +103,7 @@ def footprints(world: dict, members: dict[str, list[str]]) -> dict[str, set[int]
 
 
 def pop_series(pep: dict | None, code: str, members: list[str] | None) -> dict | None:
-    """{year: population} from the PEP metro file, or None (missing, or a different county list, as for growth)."""
+    """Kept for unit-test compatibility (test_city_view.py)."""
     rec = pep["cbsa"].get(code) if pep else None
     if not rec or not rec.get("pop") or (members is not None and set(members) != set(rec["counties"])):
         return None
@@ -156,184 +111,202 @@ def pop_series(pep: dict | None, code: str, members: list[str] | None) -> dict |
 
 
 def add_ranks(cities: list[dict]) -> None:
-    """ranks: 1 = highest among all cities, null where the value is null (cities are sorted by population,
-    so ties keep population order). peers: the PEERS cities closest in population (by ratio)."""
-    def value(c, key):
-        if key == "gdp_per_capita":
+    def val(c, k):
+        if k == "gdp_per_capita":
             return c["gdp"] / c["population"] if c.get("gdp") is not None and c.get("population") else None
-        if key in ("population", "gdp", "growth"):
-            return c.get(key)
-        return c["yields"].get(key)
+        return c.get(k) if k in ("population", "gdp", "growth") else c["yields"].get(k)
 
     for c in cities:
         c["ranks"] = {}
-    for key in RANK_KEYS:
-        have = [c for c in cities if value(c, key) is not None]
-        have.sort(key=lambda c: -value(c, key))  # stable: ties stay in population order
-        for r, c in enumerate(have, 1):
-            c["ranks"][key] = r
+    for k in RANK_KEYS:
+        ranked = [c for c in cities if val(c, k) is not None]
+        ranked.sort(key=lambda c: -val(c, k))
+        for rk, c in enumerate(ranked, 1):
+            c["ranks"][k] = rk
         for c in cities:
-            c["ranks"].setdefault(key, None)
+            c["ranks"].setdefault(k, None)
+
+    logs = [math.log(max(c["population"], 1)) for c in cities]
+    n_peers = min(PEERS, max(0, len(cities) - 1))
     for i, c in enumerate(cities):
-        lp = math.log(c["population"])
-        near = sorted((abs(math.log(o["population"]) - lp), j) for j, o in enumerate(cities) if j != i)
-        c["peers"] = [cities[j]["id"] for _, j in near[:PEERS]]
+        order = sorted((j for j in range(len(cities)) if j != i), key=lambda j: (abs(logs[i] - logs[j]), j))
+        c["peers"] = [cities[j]["id"] for j in order[:n_peers]]
 
 
 def build() -> None:
     world = load_interim("_world")
-    gaz = load_interim("census_gazetteer")
-    acs_payload = load_interim_payload("acs_1yr")
-    acs = acs_payload["data"]
-    acs5 = load_interim("acs_5yr")["geos"]
-    deline = load_interim("cbsa_delineation")
-    bea_payload = load_interim_payload("bea_gdp")
-    bea = bea_payload["data"]
+    bounds = load_interim("inegi_boundaries")
+    censo = load_interim("inegi_censo")
+    dm = load_interim("datamexico_censo")
+    econ = load_interim("inegi_economy")
+
     proj = MapProjection(**world["projection"])
     grid = HexGrid(**world["grid"])
     owner = world["owner"]
+    state_idx_by_fips = {fips: idx for idx, fips in enumerate(world["states"])}
+    gaz = bounds.get("gazetteer", {})
+    cabeceras = censo.get("cabeceras", {})
+    censo_muns = censo["municipios"]
+    ctx = build_mexico_econ_context(censo, econ)
 
-    state_index = {fips: i for i, fips in enumerate(world["states"])}
-    fips_of_usps = {g["usps"]: geoid[:2] for geoid, g in gaz["counties"].items()}
-    places_by_state: dict[str, list] = {}
-    for p in gaz["places"]:
-        places_by_state.setdefault(p["usps"], []).append(p)
-    places_by_geoid = {p["geoid"]: p for p in gaz["places"]}
-    county_pop = {k[9:]: r.get("B01003_001") for k, r in acs5.items()}
-    combos = bea_combos(bea, gaz["counties"])
-    pep = load_interim("pep_population")
-    growth = Growth(pep, acs["year"])
-    no_growth: dict[str, list[str]] = {}
+    # State 2020 -> 2025 CONAPO projection multipliers
+    state_proj = dm["state_proj"]
+    nat_proj = dm["nat_proj"]
 
+    def proj_pop_series(geoids: list[str], base_2020: int) -> tuple[dict[str, int], float | None]:
+        """Project 2020..2025 population series using member states' CONAPO trajectories."""
+        series = {}
+        for yr in range(2020, 2026):
+            ys = str(yr)
+            num = 0.0
+            den = 0.0
+            for g in geoids:
+                mp = censo_muns.get(g, {}).get("POBTOT") or 0
+                sp = state_proj.get(g[:2], {})
+                if mp > 0 and sp.get("2020") and sp.get(ys):
+                    num += mp * (sp[ys] / sp["2020"])
+                    den += mp
+            series[ys] = round(base_2020 * (num / den)) if den > 0 else base_2020
+        series["2020"] = base_2020
+        g_rate = rate(series["2025"], series["2020"])
+        return series, g_rate
+
+    # Gather candidate SUN cities sorted by 2020 Census population descending
+    raw_candidates = []
+    for cid, srec in dm["sun_cities"].items():
+        geoids = [g for g in srec["counties"] if g in censo_muns]
+        if not geoids:
+            continue
+        pop_2020 = sum(censo_muns[g].get("POBTOT") or 0 for g in geoids)
+        if not srec["metro"] and pop_2020 < MIN_URBAN_POP:
+            continue
+        raw_candidates.append((pop_2020, cid, srec, geoids))
+    raw_candidates.sort(key=lambda t: -t[0])
+
+    members_map = {cid: geoids for _, cid, _, geoids in raw_candidates}
+    fps = footprints(world, members_map)
+
+    taken_cells: set[int] = set()
     cities = []
-    fallbacks, centroid, split_gdp, no_gdp = [], [], [], []
-    for cbsa_id, rec in acs["cbsa"].items():
-        meta = gaz["cbsa"].get(cbsa_id)
-        if not meta:
-            continue
-        short, states = parse_cbsa_name(meta["name"])
-        if states[0] in NON_CONUS:
-            continue
-        econ_pop = rec.get("B01003_001")
-        if not econ_pop:
-            continue
-        place = delineated_place(deline["principal_cities"].get(cbsa_id, []), places_by_geoid, short, states)
-        if not place:
-            place = principal_place(places_by_state, short, states[0])
-            fallbacks.append(meta["name"])
-        if place:
-            lon, lat = place["lon"], place["lat"]
+    dropped_crowded = 0
+
+    for pop_2020, cid, srec, geoids in raw_candidates:
+        is_cap = (cid == CAPITAL_ID)
+        # Principal municipality: for CDMX pick Cuauhtémoc ('09015') if present, else most populous municipality
+        if is_cap and "09015" in geoids:
+            lead_g = "09015"
         else:
-            lon, lat = meta["lon"], meta["lat"]
-            centroid.append(meta["name"])
+            lead_g = max(geoids, key=lambda g: censo_muns[g].get("POBTOT") or 0)
+
+        cab = cabeceras.get(lead_g) or gaz.get(lead_g)
+        if not cab:
+            continue
+        lon, lat = cab["lon"], cab["lat"]
         x, y = proj(lon, lat)
+        lead_state_idx = state_idx_by_fips.get(lead_g[:2], 0)
+        start_cell = grid.cell_at(x, y)
+        land_cell = nearest_land(grid, owner, max(start_cell, 0), x, y, lead_state_idx)
+        if land_cell < 0:
+            continue
+        if land_cell in taken_cells:
+            nudged = free_cell(grid, owner, taken_cells, land_cell, x, y, lead_state_idx, max_rings=3 if srec["metro"] else 2)
+            if nudged is None:
+                if not srec["metro"]:
+                    dropped_crowded += 1
+                    continue
+                nudged = free_cell(grid, owner, taken_cells, land_cell, x, y, lead_state_idx, max_rings=5)
+                if nudged is None:
+                    continue
+            land_cell = nudged
+        taken_cells.add(land_cell)
 
-        members = deline["counties"].get(cbsa_id)
-        est: set = set()
-        if members:
-            lines, split = sum_counties(members, bea, combos, county_pop, est)
-            if split:
-                split_gdp.append(meta["name"])
-        else:
-            lines = None
-        gdp = gdp_profile(lines, bea["year"], est)
-        if gdp["total"] is None:
-            no_gdp.append(meta["name"])
+        st_abbrs = []
+        for g in sorted(geoids, key=lambda g: -(censo_muns[g].get("POBTOT") or 0)):
+            ab = STATES_META[g[:2]][0]
+            if ab not in st_abbrs:
+                st_abbrs.append(ab)
 
-        g, why = growth.cbsa(cbsa_id, members)
-        if why:
-            no_growth.setdefault(why, []).append(meta["name"])
+        raw_name = srec["name"]
+        disp = DISPLAY_NAME.get(raw_name, raw_name.split("-")[0].strip() if "-" in raw_name and len(raw_name) > 18 else raw_name)
+        kind_label = "Zona Metropolitana" if srec["metro"] else "Área Urbana"
+        full_title = f"{kind_label} de {raw_name}, {'-'.join(st_abbrs)}"
 
-        cities.append(
-            {
-                "id": cbsa_id,
-                "name": DISPLAY_NAME.get(short, short),
-                "full": meta["name"],
-                "states": states,
-                "metro": meta["metro"],
-                "capital": cbsa_id == CAPITAL_CBSA,
-                "x": round(x, 1),
-                "y": round(y, 1),
-                "cell": grid.cell_at(x, y),
-                **economy(rec, gdp),
-                "growth": g,
-                "growth_years": growth.years,
-                "counties": sorted(members or []),
-                "pop_series": pop_series(pep, cbsa_id, members),
-            }
-        )
+        series, g_rate = proj_pop_series(geoids, pop_2020)
+        pop_2025 = series["2025"]
+        scale_25 = pop_2025 / max(pop_2020, 1)
+        emp_2025 = round(sum(censo_muns[g].get("POCUPADA") or 0 for g in geoids) * scale_25)
+        econ_dict = aggregate_geographies(geoids, censo_muns, ctx, override_pop=pop_2025, override_emp=emp_2025)
+
+        fp = sorted(fps.get(cid, set()) | {land_cell})
+        cities.append({
+            "id": cid,
+            "name": disp,
+            "full": full_title,
+            "states": st_abbrs,
+            "metro": bool(srec["metro"]),
+            "capital": is_cap,
+            "x": round(x, 1),
+            "y": round(y, 1),
+            "cell": land_cell,
+            **econ_dict,
+            "growth": g_rate,
+            "growth_years": GROWTH_YEARS,
+            "counties": sorted(geoids),
+            "footprint": fp,
+            "pop_series": series,
+        })
+
     cities.sort(key=lambda c: -c["population"])
-
-    # Banner cells: on US land, one city per cell where possible (bigger cities choose first).
-    taken: set[int] = set()
-    snapped, pulled, moved, shared = [], [], [], []
-    for c in cities:
-        own = {state_index.get(fips_of_usps.get(u), -1) for u in c["states"]}
-        state = state_index.get(fips_of_usps.get(c["states"][0]), -1)
-        cell = c["cell"]
-        if cell < 0 or owner[cell] < 0:
-            cell = nearest_land(grid, owner, max(cell, 0), c["x"], c["y"], state)
-            snapped.append(c["name"])
-        elif owner[cell] not in own:
-            # A border city whose point falls just across the line: pull it back into its
-            # first state if that state has a free cell within 2 rings (the same reach as below).
-            alt = free_cell(grid, owner, taken, cell, c["x"], c["y"], state)
-            if alt is not None and owner[alt] == state:
-                cell = alt
-                pulled.append(c["name"])
-        if cell in taken:
-            alt = free_cell(grid, owner, taken, cell, c["x"], c["y"], state)
-            if alt is None:
-                shared.append(c["name"])
-            else:
-                cell = alt
-                moved.append(c["name"])
-        taken.add(cell)
-        c["cell"] = cell
-
-    feet = footprints(world, deline["counties"])
-    own_only = []
-    for c in cities:
-        cells = feet.get(c["id"], set())
-        if c["cell"] not in cells:
-            if not cells:
-                own_only.append(c["name"])
-            cells = cells | {c["cell"]}
-        c["footprint"] = sorted(cells)
     add_ranks(cities)
-    no_series = [c["name"] for c in cities if c["pop_series"] is None]
-
-    print(f"    {len(cities)} cities; principal city from OMB list 2 for {len(cities) - len(fallbacks)}")
-    for label, items in (
-        ("placed by name heuristic (no OMB principal-city match)", fallbacks),
-        ("placed at area centroid", centroid),
-        ("snapped off water/foreign cells", snapped),
-        ("pulled back across a state line into their own state", pulled),
-        ("moved to a free neighbouring cell", moved),
-        ("still sharing a cell", shared),
-        ("GDP uses a population split of a BEA combined area", split_gdp),
-        ("without GDP", no_gdp),
-        ("with a one-hex footprint (no cell with a county-sample majority)", own_only),
-        ("without a population series", no_series),
-        *((f"without growth: {why}", names) for why, names in sorted(no_growth.items())),
-    ):
-        if items:
-            print(f"    {len(items)} {label}: {', '.join(items[:8])}{' …' if len(items) > 8 else ''}")
-
-    nat_rec = acs["geos"].get("0100000US", {})
-    nation = economy(nat_rec, gdp_profile(bea["nation"], bea["year"]))
-    nation["growth"] = growth.nation()
-    nation["growth_years"] = growth.years
     write_web("cities.json", cities)
+
+    # Build nation.json
+    all_geoids = sorted(censo_muns.keys())
+    nat_2020 = int(censo["nation"].get("POBTOT") or sum(censo_muns[g].get("POBTOT") or 0 for g in all_geoids))
+    nat_scale = (nat_proj.get("2025", nat_2020) / nat_proj["2020"]) if nat_proj.get("2020") else 1.042
+    nat_2025 = round(nat_2020 * nat_scale)
+    nat_emp_2025 = round(int(censo["nation"].get("POCUPADA") or 0) * nat_scale)
+    nat_pea = int(censo["nation"].get("PEA") or 1)
+    nat_pdes = int(censo["nation"].get("PDESOCUP") or 0)
+    nat_unemp = round(nat_pdes / max(nat_pea, 1), 4)
+
+    # National GDP by industry from state_va_mxn * va_to_usd
+    nat_by_ind = {}
+    for k in GDP_INDUSTRIES:
+        if k == "government":
+            nat_by_ind[k] = round(ctx["nat_gdp_usd"] * 0.042)
+        else:
+            s_va = sum(econ["state_va_mxn"].get(f"{i:02d}", {}).get(k, 0.0) for i in range(1, 33))
+            nat_by_ind[k] = round(s_va * ctx["va_to_usd"]) if s_va > 0 else None
+    ind_sum = sum(v for v in nat_by_ind.values() if v is not None)
+    if ind_sum > 0:
+        adj = ctx["nat_gdp_usd"] / ind_sum
+        nat_by_ind = {k: (round(v * adj) if v is not None else None) for k, v in nat_by_ind.items()}
+
+    nat_econ = aggregate_geographies(
+        all_geoids, censo_muns, ctx,
+        override_gdp_usd=ctx["nat_gdp_usd"],
+        override_by_ind=nat_by_ind,
+        override_pop=nat_2025,
+        override_emp=nat_emp_2025,
+        override_unemp=nat_unemp,
+    )
+    nat_econ["growth"] = rate(nat_2025, nat_2020)
+    nat_econ["growth_years"] = GROWTH_YEARS
+
+    yields_out = [{k: v for k, v in y.items() if k != "industries"} for y in YIELDS]
+    industries_out = {k: label for k, (_, label) in INDUSTRY_LINES.items()} | {
+        k: v for k, v in GDP_INDUSTRIES.items() if k not in INDUSTRY_LINES
+    }
     write_web(
         "nation.json",
         {
-            "vintage": acs_payload["vintage"],
-            "year": acs["year"],
-            "gdp_vintage": bea_payload["vintage"],
-            "nation": nation,
-            "yields": YIELDS,
-            "industries": {k: label for k, (_, label) in INDUSTRY_LINES.items()},
-            "gdp_industries": GDP_INDUSTRIES,
+            "vintage": "INEGI Censo 2020, ENOE 2025 & CONAPO 2025",
+            "year": 2025,
+            "gdp_vintage": f"INEGI Censos Económicos / World Bank USD ({ctx['gdp_year']})",
+            "nation": nat_econ,
+            "yields": yields_out,
+            "industries": industries_out,
         },
     )
+    print(f"    {len(cities)} Mexican cities ({sum(c['metro'] for c in cities)} Zonas Metropolitanas; {dropped_crowded} crowded towns skipped)")

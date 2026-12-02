@@ -1,4 +1,4 @@
-"""County lenses: Faith (USRC 2020), Amenities (CDC PLACES), Disasters (OpenFEMA, NOAA), Veterans (ACS)."""
+"""Municipal & county lenses: Faith, Amenities, Disasters, Indigenous languages, Water stress, and contract checks."""
 
 import json
 import tempfile
@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 from pipeline.build import disasters, lenses
-from pipeline.sources import noaa_billion, openfema
 
 
 class FaithTest(unittest.TestCase):
@@ -83,19 +82,6 @@ class DeclarationsTest(unittest.TestCase):
         self.assertEqual(disasters.incident_type("Volcanic Eruption"), "other")
         self.assertEqual(disasters.incident_type("Severe Ice Storm"), "winter")
 
-    def test_page_url_filters_dr_without_biological(self):
-        url = openfema.page_url(20000)
-        self.assertIn("declarationType%20eq%20'DR'", url)
-        self.assertIn("incidentType%20ne%20'Biological'", url)
-        self.assertIn("$skip=20000", url)
-        self.assertIn("$orderby=id", url)
-
-
-class NoaaTest(unittest.TestCase):
-    def test_title_lines_are_skipped(self):
-        text = "1980-2024 Billion-Dollar Disasters Cost (in $Millions)\nstate,\"drought\"\nTX,12.5\n"
-        self.assertEqual(noaa_billion._table(text, "state"), [{"state": "TX", "drought": "12.5"}])
-
 
 class ChecksTest(unittest.TestCase):
     def test_missing_outputs_are_notes(self):
@@ -139,21 +125,27 @@ class ChecksTest(unittest.TestCase):
 
 
 class ContractTest(unittest.TestCase):
-    """The faith, wellbeing, disaster and veteran lenses in the built file (skipped when web/data has not been built with them)."""
+    """The Mexican and community lenses in the built file (skipped when web/data has not been built with them)."""
 
     def test_built_lenses(self):
         path = Path(__file__).resolve().parents[1] / "web" / "data" / "lenses.json"
         if not path.exists():
             self.skipTest("web/data/lenses.json not built")
-        by_id = {l["id"]: l for l in json.loads(path.read_text())["lenses"]}
+        by_id = {l["id"]: l for l in json.loads(path.read_text(encoding="utf-8"))["lenses"]}
         if "faith" not in by_id:
             self.skipTest("faith/wellbeing/disaster/veteran lenses not built yet")
         self.assertEqual(by_id["faith"]["domain"], [0, 100])
         self.assertEqual(by_id["faith_tradition"]["format"], "category")
         for lid in ("faith", "faith_tradition", "amenities", "disasters"):
             self.assertTrue(by_id[lid].get("note"), lid)
-        self.assertTrue(all(v is None or 0 <= v <= 1 for v in by_id["veterans"]["values"]))
         self.assertTrue(all(v is None or isinstance(v, int) for v in by_id["disasters"]["values"]))
+        # Custom Mexican lenses: indigenous speakers & language families, water stress & piped water, remittances, gini
+        for lid in ("indigenous", "indigenous_lang", "water_stress", "water_lack", "remittances", "extreme_poverty", "gini"):
+            self.assertIn(lid, by_id)
+        self.assertEqual(by_id["indigenous_lang"]["format"], "category")
+        self.assertGreaterEqual(len(by_id["indigenous_lang"]["categories"]), 10)
+        self.assertTrue(all(v is None or 0 <= v <= 1 for v in by_id["indigenous"]["values"]))
+        self.assertTrue(all(v is None or 0 <= v <= 100 for v in by_id["water_stress"]["values"]))
 
 
 if __name__ == "__main__":
