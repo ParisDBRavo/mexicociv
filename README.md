@@ -1,5 +1,7 @@
 # mexicociv: Mexico as a strategy game, built from real public data
 
+**Live on GitHub Pages:** https://parisdbravo.github.io/mexicociv/
+
 Forked from Andrej Karpathy's **[usaciv](https://karpathy.ai/usaciv/)** ([usaciv.net](https://usaciv.net/)) and adapted
 end-to-end for **México** — all 32 federal entities, 2,453 mapped municipalities, and 343 Sistema Urbano Nacional (SUN)
 metropolitan and urban areas — with a live **EN | ES** bilingual toggle, **USD (`$`)** international currency, and custom
